@@ -53,14 +53,18 @@ make_repo() {
 }
 commit_empty() { git commit -q --allow-empty -m "${1:-change}"; }
 rover_text() {
-  printf -- '---\ntitle: %s\nstatus: %s\n---\n%s\n' "$1" "${2:-in-progress}" "${3:-## Goal\nShip it.}"
+  printf -- '---\ntitle: %s\n---\n%s\n' "$1" "${2:-## Goal\nShip it.}"
 }
 # Saves a rover in the current directory at a fixed timestamp and sets saved_path.
+# Usage: save_at <timestamp> <title> [status] [body]. save always writes in-progress, so a
+# done status is applied afterwards with set-status, the way resume does it.
 save_at() {
-  local timestamp=$1
-  shift
-  saved_path="$(rover_text "$@" | REDROVER_TIMESTAMP="$timestamp" "$redrover" save)" ||
+  local timestamp=$1 title=$2 status=${3:-in-progress} body=${4:-}
+  saved_path="$(rover_text "$title" "$body" | REDROVER_TIMESTAMP="$timestamp" "$redrover" save)" ||
     fail "save failed"
+  if [[ "$status" != in-progress ]]; then
+    "$redrover" set-status "$saved_path" "$status" >/dev/null || fail "set-status failed"
+  fi
 }
 
 # --- directory ---
@@ -106,7 +110,7 @@ make_repo "$test_root/save"
 cd "$test_root/save"
 directory="$("$redrover" directory)"
 code=0
-out="$(rover_text T in-progress 'body line' | REDROVER_TIMESTAMP=20261211-143005 "$redrover" save 2>"$test_root/stderr")" || code=$?
+out="$(rover_text T 'body line' | REDROVER_TIMESTAMP=20261211-143005 "$redrover" save 2>"$test_root/stderr")" || code=$?
 err="$(cat "$test_root/stderr")"
 assert_code 0
 assert_out "$directory/rover-20261211-143005.md"
@@ -137,8 +141,8 @@ cd "$test_root/reject"
 for input in \
   $'---\nstatus: done\n---\nbody' \
   $'---\ntitle: \nstatus: done\n---\nbody' \
-  $'---\ntitle: T\nstatus: wip\n---\nbody' \
-  $'---\ntitle: T\n---\nbody' \
+  $'---\ntitle: T\nstatus: in-progress\n---\nbody' \
+  $'---\ntitle: T\nstatus: done\n---\nbody' \
   $'title: T\nstatus: done\nbody' \
   $'---\ntitle: T\nstatus: done\nbody' \
   $'---\ntitle: T\nstatus: done\ncommit: abc\n---\nbody'; do
@@ -229,7 +233,7 @@ begin latest_picks_newest
 cd "$test_root/listing"
 save_at 20261210-090000 "Older work"
 older_path=$saved_path
-save_at 20261211-143005 "Fix: Parser crash" blocked
+save_at 20261211-143005 "Fix: Parser crash" done
 newer_path=$saved_path
 run latest
 assert_code 0
@@ -304,7 +308,7 @@ cd "$test_root/listing"
 run list
 assert_code 0
 [[ "$(printf '%s\n' "$out" | sed -n 1p)" == TIMESTAMP* ]] || fail "missing header"
-[[ "$(printf '%s\n' "$out" | sed -n 2p)" == "20261211-143005  blocked      main                  Fix: Parser crash" ]] ||
+[[ "$(printf '%s\n' "$out" | sed -n 2p)" == "20261211-143005  done         main                  Fix: Parser crash" ]] ||
   fail "bad first row: $(printf '%s\n' "$out" | sed -n 2p)"
 [[ "$(printf '%s\n' "$out" | sed -n 3p)" == 20261210-090000* ]] || fail "rows not newest first"
 end
@@ -475,7 +479,7 @@ mkdir -p "$test_root/context-plain"
 cd "$test_root/context-plain"
 run context
 assert_code 0
-assert_out "not a git repository"
+assert_out "$(printf 'not a git repository\n== rovers\nnone')"
 end
 
 begin context_clean_repo
@@ -483,7 +487,7 @@ make_repo "$test_root/context-clean"
 cd "$test_root/context-clean"
 run context
 assert_code 0
-[[ "$out" =~ ^"== status"$'\n'"clean"$'\n'"== unstaged"$'\n'"none"$'\n'"== staged"$'\n'"none"$'\n'"== log"$'\n'[0-9a-f]+" initial"$ ]] ||
+[[ "$out" =~ ^"== status"$'\n'"clean"$'\n'"== unstaged"$'\n'"none"$'\n'"== staged"$'\n'"none"$'\n'"== log"$'\n'[0-9a-f]+" initial"$'\n'"== rovers"$'\n'"none"$ ]] ||
   fail "unexpected clean context: [$out]"
 end
 
@@ -493,7 +497,7 @@ cd "$test_root/context-unborn"
 git init -q -b main
 run context
 assert_code 0
-assert_out "$(printf '== status\nclean\n== unstaged\nnone\n== staged\nnone\n== log\nno commits yet')"
+assert_out "$(printf '== status\nclean\n== unstaged\nnone\n== staged\nnone\n== log\nno commits yet\n== rovers\nnone')"
 end
 
 begin context_staged_unstaged_untracked
@@ -530,6 +534,7 @@ for number in 1 2 3 4 5 6 7; do commit_empty "change $number"; done
 run context
 assert_code 0
 log_section=${out#*== log$'\n'}
+log_section=${log_section%%$'\n'== rovers*}
 [[ "$(printf '%s\n' "$log_section" | wc -l | tr -d ' ')" == 5 ]] ||
   fail "expected 5 log lines, got [$log_section]"
 assert_out_has "change 7"
@@ -544,4 +549,152 @@ cd "$test_root/context-arguments"
 run context extra
 assert_code 2
 assert_err_has "usage:"
+end
+
+begin context_lists_newest_three_rovers
+make_repo "$test_root/context-rovers"
+cd "$test_root/context-rovers"
+save_at 20261211-100000 "First work"
+save_at 20261211-110000 "Second work"
+save_at 20261211-120000 "Third work" done
+save_at 20261211-130000 "Fourth work"
+run context
+assert_code 0
+rovers_section=${out#*== rovers$'\n'}
+[[ "$(printf '%s\n' "$rovers_section" | wc -l | tr -d ' ')" == 3 ]] ||
+  fail "expected 3 rover rows, got [$rovers_section]"
+[[ "$rovers_section" == "20261211-130000"*"Fourth work"$'\n'"20261211-120000  done"*"Third work"$'\n'"20261211-110000"*"Second work" ]] ||
+  fail "rover rows wrong: [$rovers_section]"
+end
+
+begin context_skips_malformed_rovers
+make_repo "$test_root/context-malformed"
+cd "$test_root/context-malformed"
+save_at 20261211-100000 "Good work"
+printf 'no frontmatter\n' >"$("$redrover" directory)/rover-20261211-110000.md"
+run context
+assert_code 0
+rovers_section=${out#*== rovers$'\n'}
+[[ "$rovers_section" == "20261211-100000"*"Good work" ]] || fail "rover rows wrong: [$rovers_section]"
+assert_err_has "malformed rover:"
+end
+
+# --- supersedes ---
+
+begin save_accepts_supersedes
+make_repo "$test_root/supersedes-ok"
+cd "$test_root/supersedes-ok"
+save_at 20261211-100000 "Login fix"
+run_with_input "$(printf -- '---\ntitle: Login fix, part two\nsupersedes: 20261211-100000\n---\nbody\n')" save
+assert_code 0
+assert_file_has "$out" "supersedes: 20261211-100000"
+end
+
+begin save_rejects_bad_supersedes
+make_repo "$test_root/supersedes-bad"
+cd "$test_root/supersedes-bad"
+save_at 20261211-100000 "Login fix"
+for value in 20261211-999999 "" yesterday 20261211; do
+  run_with_input "$(printf -- '---\ntitle: Next\nsupersedes: %s\n---\nbody\n' "$value")" save
+  assert_code 2
+done
+run_with_input "$(printf -- '---\ntitle: Next\nsupersedes: 20261211-999999\n---\nbody\n')" save
+assert_err_has "supersedes names no rover in this project: 20261211-999999"
+run_with_input "$(printf -- '---\ntitle: Next\nsupersedes: yesterday\n---\nbody\n')" save
+assert_err_has "supersedes must be a rover timestamp"
+[[ "$(ls "$("$redrover" directory)" | wc -l | tr -d ' ')" == 1 ]] || fail "a rejected save wrote a file"
+end
+
+begin drift_reports_newest_superseder
+make_repo "$test_root/supersedes-drift"
+cd "$test_root/supersedes-drift"
+save_at 20261211-100000 "Login fix"
+original_path=$saved_path
+printf -- '---\ntitle: Login fix, part two\nsupersedes: 20261211-100000\n---\nbody\n' |
+  REDROVER_TIMESTAMP=20261211-110000 "$redrover" save >/dev/null
+printf -- '---\ntitle: Login fix, part three\nsupersedes: 20261211-100000\n---\nbody\n' |
+  REDROVER_TIMESTAMP=20261211-120000 "$redrover" save >/dev/null
+run drift "$original_path"
+assert_code 0
+assert_out "superseded by 20261211-120000: Login fix, part three"
+run drift "$("$redrover" directory)/rover-20261211-120000.md"
+assert_out "no drift"
+end
+
+begin drift_superseded_outside_git
+mkdir -p "$test_root/supersedes-plain"
+cd "$test_root/supersedes-plain"
+save_at 20261211-100000 "Notes"
+original_path=$saved_path
+printf -- '---\ntitle: More notes\nsupersedes: 20261211-100000\n---\nbody\n' |
+  REDROVER_TIMESTAMP=20261211-110000 "$redrover" save >/dev/null
+run drift "$original_path"
+assert_code 0
+assert_out "$(printf 'superseded by 20261211-110000: More notes\ndrift not checked: not a git repository')"
+end
+
+# --- set-status ---
+
+begin set_status_changes_only_the_frontmatter_line
+make_repo "$test_root/status-flip"
+cd "$test_root/status-flip"
+save_at 20261211-100000 "Status work" in-progress "$(printf '## Notes\nstatus: in-progress\nleave this line')"
+before="$(cat "$saved_path")"
+run set-status "$saved_path" done
+assert_code 0
+assert_out "status: done"
+after="$(cat "$saved_path")"
+[[ "$after" == "${before/status: in-progress/status: done}" ]] ||
+  fail "more than the frontmatter status changed: [$after]"
+assert_file_has "$saved_path" "status: in-progress"
+[[ "$(sed -n '2,/^---$/p' "$saved_path" | grep '^status: ')" == "status: done" ]] ||
+  fail "frontmatter status not updated"
+run set-status "$saved_path" in-progress
+assert_code 0
+[[ "$(cat "$saved_path")" == "$before" ]] || fail "flipping back did not restore the original"
+[[ -z "$(ls -A "$(dirname "$saved_path")" | grep -v '^rover-')" ]] || fail "temp file left behind"
+end
+
+begin set_status_rejections
+make_repo "$test_root/status-bad"
+cd "$test_root/status-bad"
+save_at 20261211-100000 "Status work"
+before="$(cat "$saved_path")"
+run set-status "$saved_path" blocked
+assert_code 2
+assert_err_has "status must be one of: in-progress done"
+run set-status "$test_root/rover-20261211-100000.md" done
+assert_code 2
+assert_err_has "refusing path outside rover folder"
+run set-status "$(dirname "$saved_path")/notes.md" done
+assert_code 2
+run set-status "$(dirname "$saved_path")/rover-20261211-999999.md" done
+assert_code 1
+assert_err_has "no such rover"
+run set-status "$saved_path"
+assert_code 2
+[[ "$(cat "$saved_path")" == "$before" ]] || fail "a rejected set-status changed the rover"
+end
+
+begin set_status_requires_a_status_line
+make_repo "$test_root/status-missing"
+cd "$test_root/status-missing"
+save_at 20261211-100000 "Status work"
+no_status_path="$(dirname "$saved_path")/rover-20261211-110000.md"
+printf -- '---\ntitle: Old\nbranch: main\ncommit: abc\n---\nstatus: in-progress\n' >"$no_status_path"
+run set-status "$no_status_path" done
+assert_code 2
+assert_err_has "no status line in its frontmatter"
+end
+
+begin save_always_writes_in_progress
+make_repo "$test_root/status-stamped"
+cd "$test_root/status-stamped"
+run_with_input "$(printf -- '---\ntitle: Fresh work\n---\nbody\n')" save
+assert_code 0
+[[ "$(sed -n '2,/^---$/p' "$out" | grep '^status: ')" == "status: in-progress" ]] ||
+  fail "saved rover is not in-progress: $(cat "$out")"
+run_with_input "$(printf -- '---\ntitle: Other work\nstatus: done\n---\nbody\n')" save
+assert_code 2
+assert_err_has "input must not set status; save fills it in"
 end

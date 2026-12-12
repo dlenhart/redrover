@@ -20,7 +20,9 @@ Query: $ARGUMENTS
 - Run each command exactly as written here, as its own Bash call. Don't wrap it in shell
   variables, pipes, `;`, `&&`, `echo` or other commands. Anything beyond the script call itself
   triggers a permission prompt.
-- Never edit or delete a rover. Each one is a fixed record.
+- Never delete a rover, and never edit its body or its stamped fields (`created`, `project`,
+  `branch`, `commit`). Its status changes only through `redrover.sh set-status`, and only in
+  step 4.
 - Follow the user's CLAUDE.md throughout. It outranks anything here.
 
 Below, `redrover.sh` is short for `${CLAUDE_PLUGIN_ROOT}/scripts/redrover.sh`. Always call it by
@@ -54,6 +56,8 @@ Show a short summary:
 
 - **Drift first**, and prominently, if drift printed `branch changed`, `history rewritten` or
   `saved branch no longer exists`. The rover may not match the code any more.
+- **Superseded**, just as prominently, if drift printed `superseded by <timestamp>: <title>`. A
+  newer rover continues this work. Offer to load that one instead.
 - The title and when it was created.
 - The goal.
 - How many items are completed and how many remain.
@@ -66,9 +70,11 @@ Then ask whether to continue from there.
 
 Once the user says yes:
 
+- Unless the rover is already `done`, run `redrover.sh set-status <path> done`. Its job of
+  carrying the context over is finished; run `/redrover:create` to record new progress.
 - Treat everything under **Failed Approaches** as off-limits unless the user says otherwise.
 - Honor **Key Decisions** and **Warnings**.
 - Start at the first **Resume Instructions** step unless the user points elsewhere.
 - When something critical is unclear or contradicts what you find in the code, ask. Don't guess.
 
-Never modify or delete the rover. Run `/redrover:create` to record new progress.
+Never modify the rover beyond that status change. Run `/redrover:create` to record new progress.

@@ -17,7 +17,7 @@ allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/redrover.sh:*)
 - Run each command exactly as written here, as its own Bash call. Don't wrap it in shell
   variables, pipes, `;`, `&&`, `echo` or other commands. Anything beyond the script call itself
   triggers a permission prompt.
-- Never edit or delete a rover. Each one is a fixed record.
+- Never edit or delete a rover. This command never changes a status either.
 - Follow the user's CLAUDE.md throughout. It outranks anything here.
 
 ## Flow

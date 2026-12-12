@@ -23,7 +23,9 @@ conversation. If a focus is given above, give that part of the work extra weight
 - Run each command exactly as written here, as its own Bash call. Don't wrap it in shell
   variables, pipes, `;`, `&&`, `echo` or other commands. Anything beyond the script call itself
   triggers a permission prompt.
-- Never edit or delete a rover. Each one is a fixed record.
+- Never delete a rover, and never edit its body or its stamped fields (`created`, `project`,
+  `branch`, `commit`). Its status changes only through `redrover.sh set-status`, and only in
+  step 3.
 - Follow the user's CLAUDE.md throughout. It outranks anything here.
 
 Below, `redrover.sh` is short for `${CLAUDE_PLUGIN_ROOT}/scripts/redrover.sh`. Always call it by
@@ -31,8 +33,12 @@ the full path.
 
 ## 1. Gather
 
-- Run `redrover.sh context`. It prints the git status, unstaged and staged diff stats, and the
-  last five commits, or `not a git repository`.
+- Run `redrover.sh context`. It prints the git status, unstaged and staged diff stats and the
+  last five commits (or `not a git repository`), then this project's three newest rovers under
+  `== rovers`.
+- Check those rovers. If one is `in-progress` and covers the same work as this
+  session (usually the same branch and goal), this rover continues it: set `supersedes` to its
+  timestamp. Decide this yourself; don't ask the user.
 - Go back over the conversation for:
   - the goal
   - what got done
@@ -44,13 +50,15 @@ the full path.
 
 ## 2. Compose
 
-Frontmatter holds exactly two fields. The script adds `created`, `project`, `branch` and `commit`
-itself, and rejects a rover that already sets them.
+Frontmatter holds `title`, plus `supersedes` when step 1 found a rover this one continues. The
+script adds `status`, `created`, `project`, `branch` and `commit` itself, and rejects a rover that
+already sets them. Every rover is saved `in-progress`, because it is waiting to be picked up; resume
+marks it `done`. The script also rejects a `supersedes` that names no rover in this project.
 
 ```
 ---
 title: <one line naming the work>
-status: <in-progress | blocked | done>
+supersedes: <timestamp of the rover this continues; leave the line out otherwise>
 ---
 ```
 
@@ -89,7 +97,6 @@ Pipe the rover to the script with a quoted heredoc, so nothing in it gets expand
 ${CLAUDE_PLUGIN_ROOT}/scripts/redrover.sh save <<'ROVER'
 ---
 title: ...
-status: ...
 ---
 ...
 ROVER
@@ -97,7 +104,13 @@ ROVER
 
 If the body itself contains a line reading exactly `ROVER`, pick a different delimiter.
 
+If the save succeeded and the rover sets `supersedes`, close out the rover it continues:
+`redrover.sh set-status <path of that rover> done`. Its path is the rover folder (the save printed
+it) plus `rover-<timestamp>.md`.
+
 ## 4. Report
 
-Reply with the path the script printed, the title and the status. Nothing else is written, and
-nothing is committed.
+Reply with the path the script printed and the title. If it supersedes a rover, name that rover's
+timestamp and title and say it is now `done`. If a recent rover looked like the same work but you
+didn't set `supersedes`, because it was already `done` or the match was unclear, say so, so the
+user can spot a duplicate. Nothing else is written, and nothing is committed.

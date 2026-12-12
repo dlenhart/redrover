@@ -3,6 +3,8 @@
 # It prints one JSON object: systemMessage for the screen and additionalContext for Claude.
 # Claude Code doesn't reliably display a SessionStart systemMessage (nothing showed after
 # /clear), so additionalContext tells Claude to pass the reminder on in its first reply.
+# The hook runs before the first prompt, so only Claude can tell whether that prompt is a
+# /redrover: command that makes the reminder redundant.
 # A reminder must never stop a session from starting, so every path exits 0 and errors
 # print nothing.
 
@@ -26,7 +28,7 @@ jq -cn --arg reminder "$reminder" '{
   systemMessage: ($reminder + ". Run /redrover:resume to load it or /redrover:list to see all."),
   hookSpecificOutput: {
     hookEventName: "SessionStart",
-    additionalContext: ($reminder + ". The user may not have seen this on screen. Mention it once at the start of your first reply, with the suggestion to run /redrover:resume to load it or /redrover:list to see all.")
+    additionalContext: ($reminder + ". The user may not have seen this on screen. Mention it once at the start of your first reply, with the suggestion to run /redrover:resume to load it or /redrover:list to see all. Skip the mention if the first message is itself a /redrover: command, which already covers it.")
   }
 }' 2>/dev/null || exit 0
 exit 0

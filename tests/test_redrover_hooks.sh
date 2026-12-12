@@ -41,7 +41,7 @@ field() {
   jq -r "$1" <<<"$out"
 }
 save_at() {
-  printf -- '---\ntitle: %s\nstatus: in-progress\n---\nbody\n' "$3" |
+  printf -- '---\ntitle: %s\n---\nbody\n' "$3" |
     (cd "$1" && REDROVER_TIMESTAMP="$2" "$redrover" save >/dev/null) || fail "save failed"
 }
 
@@ -63,6 +63,8 @@ message="$(field .systemMessage)"
 [[ "$(field .hookSpecificOutput.hookEventName)" == SessionStart ]] || fail "bad hookEventName"
 context="$(field .hookSpecificOutput.additionalContext)"
 [[ "$context" == "$expected. "*"first reply"*"/redrover:resume"*"/redrover:list"* ]] || fail "bad additionalContext: $context"
+[[ "$context" == *"Skip the mention if the first message is itself a /redrover: command"* ]] ||
+  fail "additionalContext lacks the /redrover: exception: $context"
 root_output=$out
 end
 

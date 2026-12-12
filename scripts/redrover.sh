@@ -6,9 +6,9 @@
 
 set -euo pipefail
 
-readonly ALLOWED_STATUSES="in-progress blocked done"
+readonly ALLOWED_STATUSES="in-progress done"
 readonly REQUIRED_FIELDS="title branch commit"
-readonly STAMPED_FIELDS="created project branch commit"
+readonly STAMPED_FIELDS="status created project branch commit"
 readonly ROVER_FILE_PATTERN='^rover-[0-9]{8}-[0-9]{6}\.md$'
 readonly TIMESTAMP_PATTERN='^[0-9]{8}-[0-9]{6}$'
 readonly TIMESTAMP_QUERY_PATTERN='^[0-9]{1,8}(-[0-9]{0,6})?$'
@@ -25,6 +25,7 @@ usage() {
 usage: redrover.sh directory
        redrover.sh save < rover.md
        redrover.sh show <file>
+       redrover.sh set-status <file> <in-progress | done>
        redrover.sh latest
        redrover.sh find <timestamp-prefix | words from the title>
        redrover.sh list
@@ -132,7 +133,7 @@ rover_files_newest_first() {
 
 save_rover() {
   [[ $# -eq 0 ]] || usage
-  local input field timestamp offset created stamped_lines directory target title status
+  local input field timestamp offset created stamped_lines directory target title supersedes
   # Global, because the EXIT trap runs after this function's locals are gone.
   save_input_file=$(mktemp)
   trap 'rm -f "$save_input_file"' EXIT
@@ -142,21 +143,25 @@ save_rover() {
   has_closed_frontmatter "$input" || fail 2 "input has no closed frontmatter block"
   title=$(read_field "$input" title) || fail 2 "input is missing title"
   [[ -n "$title" ]] || fail 2 "input has an empty title"
-  status=$(read_field "$input" status) || fail 2 "input is missing status"
-  [[ " $ALLOWED_STATUSES " == *" $status "* ]] ||
-    fail 2 "status must be one of: $ALLOWED_STATUSES (got '$status')"
   for field in $STAMPED_FIELDS; do
     if read_field "$input" "$field" >/dev/null; then
       fail 2 "input must not set $field; save fills it in"
     fi
   done
+  if supersedes=$(read_field "$input" supersedes); then
+    [[ "$supersedes" =~ $TIMESTAMP_PATTERN ]] ||
+      fail 2 "supersedes must be a rover timestamp (YYYYMMDD-HHMMSS), got '$supersedes'"
+    [[ -f "$(rover_directory)/rover-$supersedes.md" ]] ||
+      fail 2 "supersedes names no rover in this project: $supersedes"
+  fi
 
   # REDROVER_TIMESTAMP (YYYYMMDD-HHMMSS) pins "now"; only the tests set it.
   timestamp=${REDROVER_TIMESTAMP:-$(date +%Y%m%d-%H%M%S)}
   [[ "$timestamp" =~ $TIMESTAMP_PATTERN ]] || fail 2 "bad REDROVER_TIMESTAMP: $timestamp"
   offset=$(date +%z)
   created="${timestamp:0:4}-${timestamp:4:2}-${timestamp:6:2}T${timestamp:9:2}:${timestamp:11:2}:${timestamp:13:2}${offset}"
-  stamped_lines=$(printf 'created: %s\nproject: %s\nbranch: %s\ncommit: %s' \
+  # Every rover starts in-progress: it waits to be picked up. resume marks it done.
+  stamped_lines=$(printf 'status: in-progress\ncreated: %s\nproject: %s\nbranch: %s\ncommit: %s' \
     "$created" "$(project_root)" "$(current_branch)" "$(current_commit)")
 
   directory=$(rover_directory)
@@ -173,8 +178,9 @@ save_rover() {
   printf '%s\n' "$target"
 }
 
-show_rover() {
-  [[ $# -eq 1 ]] || usage
+# Fails unless path names a rover file inside this project's rover folder, so no
+# subcommand can be pointed at another file.
+require_rover_path() {
   local path=$1 directory parent
   [[ "$(basename "$path")" =~ $ROVER_FILE_PATTERN ]] || fail 2 "not a rover file name: $path"
   directory=$(rover_directory)
@@ -184,7 +190,36 @@ show_rover() {
   [[ "$parent" == "$(cd "$directory" && pwd -P)" ]] ||
     fail 2 "refusing path outside rover folder: $path"
   [[ -f "$path" ]] || fail 1 "no such rover: $path"
-  cat "$path"
+}
+
+show_rover() {
+  [[ $# -eq 1 ]] || usage
+  require_rover_path "$1"
+  cat "$1"
+}
+
+# Status is the one field that changes after save; the body and stamped fields never do.
+set_rover_status() {
+  [[ $# -eq 2 ]] || usage
+  local path=$1 status=$2
+  require_rover_path "$path"
+  [[ " $ALLOWED_STATUSES " == *" $status "* ]] ||
+    fail 2 "status must be one of: $ALLOWED_STATUSES (got '$status')"
+  read_field "$path" status >/dev/null || fail 2 "rover has no status line in its frontmatter: $path"
+
+  # Global, because the EXIT trap runs after this function's locals are gone.
+  status_temp_file=$(mktemp "$(dirname "$path")/.set-status.XXXXXX")
+  trap 'rm -f "$status_temp_file"' EXIT
+  # Rewrites only the first status line inside the frontmatter, never one in the body.
+  awk -v status="$status" '
+    NR == 1 { print; next }
+    !closed && $0 == "---" { closed = 1 }
+    !closed && !replaced && index($0, "status: ") == 1 { print "status: " status; replaced = 1; next }
+    { print }
+  ' "$path" >"$status_temp_file" || fail 1 "could not write $status_temp_file"
+  # mv within one folder is atomic, so a failure never leaves a half-written rover.
+  mv "$status_temp_file" "$path" || fail 1 "could not replace $path"
+  printf 'status: %s\n' "$status"
 }
 
 latest_rover() {
@@ -235,9 +270,16 @@ find_rover() {
   [[ $match_count -eq 1 ]] || exit 3
 }
 
+print_rover_row() {
+  local file=$1 status
+  status=$(read_field "$file" status) || status="-"
+  printf '%-15s  %-11s  %-20s  %s\n' "$(timestamp_of "$file")" "$status" \
+    "$(read_field "$file" branch)" "$(read_field "$file" title)"
+}
+
 list_rovers() {
   [[ $# -eq 0 ]] || usage
-  local files file reason status
+  local files file reason
   files=$(rover_files_newest_first)
   if [[ -z "$files" ]]; then
     echo "no rovers for $(project_root)"
@@ -249,9 +291,7 @@ list_rovers() {
       report_malformed "$file" "$reason"
       continue
     fi
-    status=$(read_field "$file" status) || status="-"
-    printf '%-15s  %-11s  %-20s  %s\n' "$(timestamp_of "$file")" "$status" \
-      "$(read_field "$file" branch)" "$(read_field "$file" title)"
+    print_rover_row "$file"
   done <<<"$files"
 }
 
@@ -271,15 +311,35 @@ summarize_rovers() {
     "$(read_field "$newest" title)"
 }
 
+# Prints the newest rover whose supersedes field names this one; fails when there is none.
+# The link lives in the newer rover, so the older one is never edited.
+newest_superseder_of() {
+  local target_timestamp candidate
+  target_timestamp=$(timestamp_of "$1")
+  while IFS= read -r candidate; do
+    [[ -n "$candidate" ]] || continue
+    if [[ "$(read_field "$candidate" supersedes 2>/dev/null)" == "$target_timestamp" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done <<<"$(rover_files_newest_first)"
+  return 1
+}
+
 # Compares against the saved branch, not HEAD, so switching branches is never
 # mistaken for rewritten history.
 check_drift() {
   [[ $# -eq 1 ]] || usage
-  local file=$1 reason saved_branch saved_commit branch_now reference commit_count finding_count=0
+  local file=$1 reason saved_branch saved_commit superseder branch_now reference commit_count finding_count=0
   [[ -f "$file" ]] || fail 1 "no such rover: $file"
   reason=$(validate_frontmatter "$file") || fail 1 "malformed rover: $file: $reason"
   saved_branch=$(read_field "$file" branch)
   saved_commit=$(read_field "$file" commit)
+
+  if superseder=$(newest_superseder_of "$file"); then
+    echo "superseded by $(timestamp_of "$superseder"): $(read_field "$superseder" title || echo -)"
+    finding_count=$((finding_count + 1))
+  fi
 
   if [[ "$saved_branch" == none ]] || ! is_git_repository; then
     echo "drift not checked: not a git repository"
@@ -338,14 +398,20 @@ print_or_placeholder() {
   fi
 }
 
-# Everything create needs about the repo in one call, so its skill needs no git allow rules
-# and the model has no reason to chain commands. Stats only, never full diffs, to keep it short.
+# Everything create needs in one call, so its skill needs no git allow rules and the model
+# has no reason to chain commands. Stats only, never full diffs, to keep it short.
 print_context() {
   [[ $# -eq 0 ]] || usage
-  if ! is_git_repository; then
+  if is_git_repository; then
+    print_git_context
+  else
     echo "not a git repository"
-    return 0
   fi
+  echo "== rovers"
+  print_recent_rovers 3
+}
+
+print_git_context() {
   echo "== status"
   print_or_placeholder "$(git status --short)" clean
   echo "== unstaged"
@@ -360,6 +426,22 @@ print_context() {
   git log --oneline -5
 }
 
+# The newest well-formed rovers, so create can tell whether it continues one of them.
+print_recent_rovers() {
+  local limit=$1 shown_count=0 file reason
+  while IFS= read -r file; do
+    [[ -n "$file" ]] || continue
+    if ! reason=$(validate_frontmatter "$file"); then
+      report_malformed "$file" "$reason"
+      continue
+    fi
+    print_rover_row "$file"
+    shown_count=$((shown_count + 1))
+    [[ $shown_count -lt $limit ]] || break
+  done <<<"$(rover_files_newest_first)"
+  [[ $shown_count -gt 0 ]] || echo none
+}
+
 main() {
   local subcommand=${1:-}
   if [[ $# -gt 0 ]]; then
@@ -372,6 +454,7 @@ main() {
       ;;
     save) save_rover "$@" ;;
     show) show_rover "$@" ;;
+    set-status) set_rover_status "$@" ;;
     latest) latest_rover "$@" ;;
     find) find_rover "$@" ;;
     list) list_rovers "$@" ;;
