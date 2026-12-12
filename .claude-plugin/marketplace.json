@@ -1,0 +1,14 @@
+{
+  "name": "redrover",
+  "description": "Marketplace for the redrover plugin.",
+  "owner": {
+    "name": "dlenhart"
+  },
+  "plugins": [
+    {
+      "name": "redrover",
+      "source": "./",
+      "description": "Save a snapshot of where your work stands and resume it in a fresh session."
+    }
+  ]
+}

@@ -1,0 +1,385 @@
+#!/usr/bin/env bash
+# Locates, writes, reads, lists and checks rovers for the redrover plugin, and gathers the
+# repo state that create records.
+# Every rover file operation goes through this script, so the plugin needs no
+# other permission to touch ~/.claude/projects. Must stay compatible with bash 3.2.
+
+set -euo pipefail
+
+readonly ALLOWED_STATUSES="in-progress blocked done"
+readonly REQUIRED_FIELDS="title branch commit"
+readonly STAMPED_FIELDS="created project branch commit"
+readonly ROVER_FILE_PATTERN='^rover-[0-9]{8}-[0-9]{6}\.md$'
+readonly TIMESTAMP_PATTERN='^[0-9]{8}-[0-9]{6}$'
+readonly TIMESTAMP_QUERY_PATTERN='^[0-9]{1,8}(-[0-9]{0,6})?$'
+
+fail() {
+  local exit_code=$1
+  shift
+  printf 'redrover: %s\n' "$*" >&2
+  exit "$exit_code"
+}
+
+usage() {
+  cat >&2 <<'EOF'
+usage: redrover.sh directory
+       redrover.sh save < rover.md
+       redrover.sh show <file>
+       redrover.sh latest
+       redrover.sh find <timestamp-prefix | words from the title>
+       redrover.sh list
+       redrover.sh summary
+       redrover.sh drift <file>
+       redrover.sh context
+EOF
+  exit 2
+}
+
+is_git_repository() {
+  git rev-parse --git-dir >/dev/null 2>&1
+}
+
+project_root() {
+  git rev-parse --show-toplevel 2>/dev/null || pwd -P
+}
+
+# Mirrors how Claude Code names its per-project folder, but from the repo root so
+# subdirectories of one repo share a rover folder. LC_ALL=C makes the encoding
+# byte-wise in every environment; otherwise a non-ASCII path would encode differently
+# with and without a UTF-8 locale and split one project across two folders.
+rover_directory() {
+  local encoded
+  encoded=$(printf '%s' "$(project_root)" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')
+  printf '%s/.claude/projects/%s/redrover\n' "$HOME" "$encoded"
+}
+
+current_branch() {
+  if ! is_git_repository; then
+    echo none
+    return 0
+  fi
+  if git symbolic-ref --quiet --short HEAD 2>/dev/null; then
+    return 0
+  fi
+  echo detached
+}
+
+current_commit() {
+  git rev-parse --verify --quiet HEAD 2>/dev/null || echo none
+}
+
+lowercase() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+has_closed_frontmatter() {
+  local file=$1
+  [[ "$(head -n 1 "$file")" == "---" ]] || return 1
+  awk 'NR > 1 && $0 == "---" { closed = 1; exit } END { exit !closed }' "$file"
+}
+
+# Prints the value of key from the first frontmatter block, splitting on the first ": ".
+read_field() {
+  local file=$1 key=$2
+  awk -v key="$key" '
+    NR == 1 { if ($0 != "---") { exit } next }
+    $0 == "---" { closed = 1; exit }
+    !found && index($0, key ": ") == 1 { value = substr($0, length(key) + 3); found = 1 }
+    END { if (!closed || !found) exit 1; print value }
+  ' "$file"
+}
+
+validate_frontmatter() {
+  local file=$1 field value
+  if ! has_closed_frontmatter "$file"; then
+    echo "no closed frontmatter block"
+    return 1
+  fi
+  for field in $REQUIRED_FIELDS; do
+    if ! value=$(read_field "$file" "$field"); then
+      echo "missing $field"
+      return 1
+    fi
+    if [[ -z "$value" ]]; then
+      echo "empty $field"
+      return 1
+    fi
+  done
+}
+
+report_malformed() {
+  printf 'malformed rover: %s: %s\n' "$1" "$2" >&2
+}
+
+timestamp_of() {
+  local name
+  name=$(basename "$1")
+  name=${name#rover-}
+  printf '%s\n' "${name%.md}"
+}
+
+rover_files_newest_first() {
+  local directory file
+  directory=$(rover_directory)
+  [[ -d "$directory" ]] || return 0
+  for file in "$directory"/rover-*.md; do
+    # ${file##*/}, not basename: this runs once per rover, and the session-start hook needs it fast.
+    if [[ -f "$file" && "${file##*/}" =~ $ROVER_FILE_PATTERN ]]; then
+      printf '%s\n' "$file"
+    fi
+  done | sort -r
+}
+
+save_rover() {
+  [[ $# -eq 0 ]] || usage
+  local input field timestamp offset created stamped_lines directory target title status
+  # Global, because the EXIT trap runs after this function's locals are gone.
+  save_input_file=$(mktemp)
+  trap 'rm -f "$save_input_file"' EXIT
+  input=$save_input_file
+  cat >"$input"
+
+  has_closed_frontmatter "$input" || fail 2 "input has no closed frontmatter block"
+  title=$(read_field "$input" title) || fail 2 "input is missing title"
+  [[ -n "$title" ]] || fail 2 "input has an empty title"
+  status=$(read_field "$input" status) || fail 2 "input is missing status"
+  [[ " $ALLOWED_STATUSES " == *" $status "* ]] ||
+    fail 2 "status must be one of: $ALLOWED_STATUSES (got '$status')"
+  for field in $STAMPED_FIELDS; do
+    if read_field "$input" "$field" >/dev/null; then
+      fail 2 "input must not set $field; save fills it in"
+    fi
+  done
+
+  # REDROVER_TIMESTAMP (YYYYMMDD-HHMMSS) pins "now"; only the tests set it.
+  timestamp=${REDROVER_TIMESTAMP:-$(date +%Y%m%d-%H%M%S)}
+  [[ "$timestamp" =~ $TIMESTAMP_PATTERN ]] || fail 2 "bad REDROVER_TIMESTAMP: $timestamp"
+  offset=$(date +%z)
+  created="${timestamp:0:4}-${timestamp:4:2}-${timestamp:6:2}T${timestamp:9:2}:${timestamp:11:2}:${timestamp:13:2}${offset}"
+  stamped_lines=$(printf 'created: %s\nproject: %s\nbranch: %s\ncommit: %s' \
+    "$created" "$(project_root)" "$(current_branch)" "$(current_commit)")
+
+  directory=$(rover_directory)
+  target="$directory/rover-$timestamp.md"
+  mkdir -p "$directory"
+  [[ ! -e "$target" ]] || fail 1 "$target already exists; wait a second and save again"
+
+  # noclobber makes the write fail rather than overwrite if a file appears in between.
+  set -o noclobber
+  STAMPED_LINES="$stamped_lines" awk '
+    NR > 1 && !inserted && $0 == "---" { print ENVIRON["STAMPED_LINES"]; inserted = 1 }
+    { print }
+  ' "$input" >"$target" || fail 1 "could not write $target"
+  printf '%s\n' "$target"
+}
+
+show_rover() {
+  [[ $# -eq 1 ]] || usage
+  local path=$1 directory parent
+  [[ "$(basename "$path")" =~ $ROVER_FILE_PATTERN ]] || fail 2 "not a rover file name: $path"
+  directory=$(rover_directory)
+  [[ -d "$directory" ]] || fail 1 "no rovers for $(project_root)"
+  parent=$(cd "$(dirname "$path")" 2>/dev/null && pwd -P) ||
+    fail 2 "refusing path outside rover folder: $path"
+  [[ "$parent" == "$(cd "$directory" && pwd -P)" ]] ||
+    fail 2 "refusing path outside rover folder: $path"
+  [[ -f "$path" ]] || fail 1 "no such rover: $path"
+  cat "$path"
+}
+
+latest_rover() {
+  [[ $# -eq 0 ]] || usage
+  local files
+  files=$(rover_files_newest_first)
+  [[ -n "$files" ]] || fail 1 "no rovers for $(project_root)"
+  printf '%s\n' "${files%%$'\n'*}"
+}
+
+# True when every word appears somewhere in the title, in any order, ignoring case.
+title_has_all_words() {
+  local lowercase_title word
+  lowercase_title=$(lowercase "$1")
+  shift
+  for word in "$@"; do
+    [[ "$lowercase_title" == *"$(lowercase "$word")"* ]] || return 1
+  done
+}
+
+find_rover() {
+  [[ $# -gt 0 ]] || usage
+  local query="$*" file reason title matches="" match_count=0
+  local -a query_words
+  # read splits on whitespace without globbing, so a quoted multi-word argument works too.
+  read -r -a query_words <<<"$query"
+  [[ ${#query_words[@]} -gt 0 ]] || usage
+  while IFS= read -r file; do
+    [[ -n "$file" ]] || continue
+    # A number can be a timestamp prefix or a title word ("Fix 404"), so try both.
+    if [[ "$query" =~ $TIMESTAMP_QUERY_PATTERN && "$(timestamp_of "$file")" == "$query"* ]]; then
+      matches="$matches$file"$'\n'
+      match_count=$((match_count + 1))
+      continue
+    fi
+    if ! reason=$(validate_frontmatter "$file"); then
+      report_malformed "$file" "$reason"
+      continue
+    fi
+    title=$(read_field "$file" title)
+    title_has_all_words "$title" "${query_words[@]}" || continue
+    matches="$matches$file"$'\n'
+    match_count=$((match_count + 1))
+  done <<<"$(rover_files_newest_first)"
+
+  [[ $match_count -gt 0 ]] || fail 1 "no rover matches: $query"
+  printf '%s' "$matches"
+  [[ $match_count -eq 1 ]] || exit 3
+}
+
+list_rovers() {
+  [[ $# -eq 0 ]] || usage
+  local files file reason status
+  files=$(rover_files_newest_first)
+  if [[ -z "$files" ]]; then
+    echo "no rovers for $(project_root)"
+    return 0
+  fi
+  printf '%-15s  %-11s  %-20s  %s\n' TIMESTAMP STATUS BRANCH TITLE
+  while IFS= read -r file; do
+    if ! reason=$(validate_frontmatter "$file"); then
+      report_malformed "$file" "$reason"
+      continue
+    fi
+    status=$(read_field "$file" status) || status="-"
+    printf '%-15s  %-11s  %-20s  %s\n' "$(timestamp_of "$file")" "$status" \
+      "$(read_field "$file" branch)" "$(read_field "$file" title)"
+  done <<<"$files"
+}
+
+# One tab-separated line for the session-start hook: count, then the newest rover's
+# timestamp, status and title. Parses only the newest file, so it stays fast however many
+# rovers pile up.
+summarize_rovers() {
+  [[ $# -eq 0 ]] || usage
+  local files newest reason status file_count
+  files=$(rover_files_newest_first)
+  [[ -n "$files" ]] || fail 1 "no rovers for $(project_root)"
+  newest=${files%%$'\n'*}
+  reason=$(validate_frontmatter "$newest") || fail 1 "malformed rover: $newest: $reason"
+  status=$(read_field "$newest" status) || status="-"
+  file_count=$(printf '%s\n' "$files" | wc -l | tr -d ' ')
+  printf '%s\t%s\t%s\t%s\n' "$file_count" "$(timestamp_of "$newest")" "$status" \
+    "$(read_field "$newest" title)"
+}
+
+# Compares against the saved branch, not HEAD, so switching branches is never
+# mistaken for rewritten history.
+check_drift() {
+  [[ $# -eq 1 ]] || usage
+  local file=$1 reason saved_branch saved_commit branch_now reference commit_count finding_count=0
+  [[ -f "$file" ]] || fail 1 "no such rover: $file"
+  reason=$(validate_frontmatter "$file") || fail 1 "malformed rover: $file: $reason"
+  saved_branch=$(read_field "$file" branch)
+  saved_commit=$(read_field "$file" commit)
+
+  if [[ "$saved_branch" == none ]] || ! is_git_repository; then
+    echo "drift not checked: not a git repository"
+    return 0
+  fi
+
+  branch_now=$(current_branch)
+  if [[ "$saved_branch" != detached && "$branch_now" != "$saved_branch" ]]; then
+    echo "branch changed: $saved_branch -> $branch_now"
+    finding_count=$((finding_count + 1))
+  fi
+
+  if [[ "$saved_commit" != none ]]; then
+    reference=""
+    if [[ "$saved_branch" == detached ]]; then
+      reference=HEAD
+    elif git show-ref --verify --quiet "refs/heads/$saved_branch"; then
+      reference=$saved_branch
+    else
+      echo "saved branch no longer exists: $saved_branch"
+      finding_count=$((finding_count + 1))
+    fi
+
+    if [[ -n "$reference" ]]; then
+      if ! git cat-file -e "$saved_commit^{commit}" 2>/dev/null ||
+        ! git merge-base --is-ancestor "$saved_commit" "$reference" 2>/dev/null; then
+        echo "history rewritten: saved commit ${saved_commit:0:7} is not on $reference"
+        finding_count=$((finding_count + 1))
+      else
+        commit_count=$(git rev-list --count "$saved_commit..$reference")
+        if [[ $commit_count -gt 0 ]]; then
+          echo "$commit_count commits since rover on $reference"
+          finding_count=$((finding_count + 1))
+        fi
+      fi
+    fi
+  fi
+
+  if [[ -n "$(git status --porcelain)" ]]; then
+    echo "uncommitted changes present"
+    finding_count=$((finding_count + 1))
+  fi
+
+  if [[ $finding_count -eq 0 ]]; then
+    echo "no drift"
+  fi
+}
+
+# Prints whatever the git output says, or the placeholder when it is empty.
+print_or_placeholder() {
+  local text=$1 placeholder=$2
+  if [[ -n "$text" ]]; then
+    printf '%s\n' "$text"
+  else
+    printf '%s\n' "$placeholder"
+  fi
+}
+
+# Everything create needs about the repo in one call, so its skill needs no git allow rules
+# and the model has no reason to chain commands. Stats only, never full diffs, to keep it short.
+print_context() {
+  [[ $# -eq 0 ]] || usage
+  if ! is_git_repository; then
+    echo "not a git repository"
+    return 0
+  fi
+  echo "== status"
+  print_or_placeholder "$(git status --short)" clean
+  echo "== unstaged"
+  print_or_placeholder "$(git diff --stat)" none
+  echo "== staged"
+  print_or_placeholder "$(git diff --cached --stat)" none
+  echo "== log"
+  if [[ "$(current_commit)" == none ]]; then
+    echo "no commits yet"
+    return 0
+  fi
+  git log --oneline -5
+}
+
+main() {
+  local subcommand=${1:-}
+  if [[ $# -gt 0 ]]; then
+    shift
+  fi
+  case "$subcommand" in
+    directory)
+      [[ $# -eq 0 ]] || usage
+      rover_directory
+      ;;
+    save) save_rover "$@" ;;
+    show) show_rover "$@" ;;
+    latest) latest_rover "$@" ;;
+    find) find_rover "$@" ;;
+    list) list_rovers "$@" ;;
+    summary) summarize_rovers "$@" ;;
+    drift) check_drift "$@" ;;
+    context) print_context "$@" ;;
+    *) usage ;;
+  esac
+}
+
+main "$@"

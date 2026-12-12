@@ -1,0 +1,547 @@
+#!/usr/bin/env bash
+# Runs redrover.sh against temporary repos and a temporary HOME and checks its output.
+
+set -euo pipefail
+
+project_directory="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+redrover="$project_directory/scripts/redrover.sh"
+test_root="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$test_root"' EXIT
+export HOME="$test_root/home"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset REDROVER_TIMESTAMP
+mkdir -p "$HOME"
+
+current_test=""
+fail() { printf 'FAIL: %s: %s\n' "$current_test" "$1" >&2; exit 1; }
+begin() { current_test="$1"; cd "$test_root"; }
+end() { printf 'PASS: %s\n' "$current_test"; }
+
+# Captures stdout, stderr and the exit code of one redrover.sh call.
+run() {
+  code=0
+  out="$("$redrover" "$@" 2>"$test_root/stderr")" || code=$?
+  err="$(cat "$test_root/stderr")"
+}
+# Same as run, with stdin from the first argument.
+run_with_input() {
+  local input=$1
+  shift
+  code=0
+  out="$(printf '%s' "$input" | "$redrover" "$@" 2>"$test_root/stderr")" || code=$?
+  err="$(cat "$test_root/stderr")"
+}
+assert_code() { [[ "$code" == "$1" ]] || fail "expected exit $1, got $code (stderr: $err)"; }
+assert_out() { [[ "$out" == "$1" ]] || fail "expected stdout [$1], got [$out]"; }
+assert_out_has() { [[ "$out" == *"$1"* ]] || fail "expected [$1] in stdout [$out]"; }
+assert_out_lacks() { [[ "$out" != *"$1"* ]] || fail "unexpected [$1] in stdout [$out]"; }
+assert_err_has() { [[ "$err" == *"$1"* ]] || fail "expected [$1] in stderr [$err]"; }
+assert_file_has() { grep -qxF -- "$2" "$1" || fail "expected line [$2] in $1"; }
+assert_no_rovers() {
+  local directory
+  directory="$("$redrover" directory)"
+  [[ -z "$(ls -A "$directory" 2>/dev/null)" ]] || fail "expected no rover files in $directory"
+}
+
+encode() { printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g'; }
+make_repo() {
+  mkdir -p "$1"
+  git -C "$1" init -q -b main
+  git -C "$1" config user.name Test
+  git -C "$1" config user.email test@example.com
+  git -C "$1" commit -q --allow-empty -m initial
+}
+commit_empty() { git commit -q --allow-empty -m "${1:-change}"; }
+rover_text() {
+  printf -- '---\ntitle: %s\nstatus: %s\n---\n%s\n' "$1" "${2:-in-progress}" "${3:-## Goal\nShip it.}"
+}
+# Saves a rover in the current directory at a fixed timestamp and sets saved_path.
+save_at() {
+  local timestamp=$1
+  shift
+  saved_path="$(rover_text "$@" | REDROVER_TIMESTAMP="$timestamp" "$redrover" save)" ||
+    fail "save failed"
+}
+
+# --- directory ---
+
+begin directory_encodes_repo_root
+make_repo "$test_root/my_repo.v2"
+mkdir -p "$test_root/my_repo.v2/sub/dir"
+cd "$test_root/my_repo.v2/sub/dir"
+run directory
+assert_code 0
+assert_out "$HOME/.claude/projects/$(encode "$test_root/my_repo.v2")/redrover"
+[[ "$out" == *"-my-repo-v2/redrover" ]] || fail "unexpected encoding: $out"
+end
+
+begin directory_path_with_spaces
+make_repo "$test_root/Novel Writer"
+cd "$test_root/Novel Writer"
+run directory
+[[ "$out" == *"-Novel-Writer/redrover" ]] || fail "unexpected encoding: $out"
+save_at 20261211-143005 "Spaces work"
+run list
+assert_out_has "Spaces work"
+end
+
+begin directory_outside_git
+mkdir -p "$test_root/plain"
+cd "$test_root/plain"
+run directory
+assert_out "$HOME/.claude/projects/$(encode "$test_root/plain")/redrover"
+end
+
+begin directory_does_not_create
+mkdir -p "$test_root/untouched"
+cd "$test_root/untouched"
+run directory
+[[ ! -e "$out" ]] || fail "directory created $out"
+end
+
+# --- save ---
+
+begin save_writes_and_stamps
+make_repo "$test_root/save"
+cd "$test_root/save"
+directory="$("$redrover" directory)"
+code=0
+out="$(rover_text T in-progress 'body line' | REDROVER_TIMESTAMP=20261211-143005 "$redrover" save 2>"$test_root/stderr")" || code=$?
+err="$(cat "$test_root/stderr")"
+assert_code 0
+assert_out "$directory/rover-20261211-143005.md"
+assert_file_has "$out" "branch: main"
+assert_file_has "$out" "commit: $(git rev-parse HEAD)"
+assert_file_has "$out" "project: $test_root/save"
+assert_file_has "$out" "title: T"
+assert_file_has "$out" "status: in-progress"
+grep -q '^created: 2026-12-11T14:30:05[+-][0-9]\{4\}$' "$out" || fail "bad created line"
+[[ "$(tail -n 1 "$out")" == "body line" ]] || fail "body changed"
+[[ "$(head -n 1 "$out")" == "---" ]] || fail "frontmatter start moved"
+end
+
+begin save_collision_fails
+cd "$test_root/save"
+before="$(cat "$directory/rover-20261211-143005.md")"
+code=0
+rover_text Other | REDROVER_TIMESTAMP=20261211-143005 "$redrover" save >/dev/null 2>"$test_root/stderr" || code=$?
+err="$(cat "$test_root/stderr")"
+assert_code 1
+assert_err_has "already exists"
+[[ "$(cat "$directory/rover-20261211-143005.md")" == "$before" ]] || fail "first file changed"
+end
+
+begin save_rejects_bad_input
+make_repo "$test_root/reject"
+cd "$test_root/reject"
+for input in \
+  $'---\nstatus: done\n---\nbody' \
+  $'---\ntitle: \nstatus: done\n---\nbody' \
+  $'---\ntitle: T\nstatus: wip\n---\nbody' \
+  $'---\ntitle: T\n---\nbody' \
+  $'title: T\nstatus: done\nbody' \
+  $'---\ntitle: T\nstatus: done\nbody' \
+  $'---\ntitle: T\nstatus: done\ncommit: abc\n---\nbody'; do
+  run_with_input "$input" save
+  assert_code 2
+done
+assert_no_rovers
+end
+
+begin save_body_with_rule_line
+cd "$test_root/reject"
+save_at 20261211-100000 "Rule line" done $'above\n---\nbelow\ntitle: wrong'
+assert_file_has "$saved_path" "below"
+[[ "$(grep -c '^commit: ' "$saved_path")" == 1 ]] || fail "stamped more than once"
+end
+
+begin save_detached_head
+make_repo "$test_root/detached"
+cd "$test_root/detached"
+git checkout -q --detach
+save_at 20261211-100000 Detached
+assert_file_has "$saved_path" "branch: detached"
+assert_file_has "$saved_path" "commit: $(git rev-parse HEAD)"
+end
+
+begin save_unborn_repo
+mkdir -p "$test_root/unborn"
+cd "$test_root/unborn"
+git init -q -b main
+save_at 20261211-100000 Unborn
+assert_file_has "$saved_path" "branch: main"
+assert_file_has "$saved_path" "commit: none"
+end
+
+begin save_outside_git
+cd "$test_root/plain"
+save_at 20261211-100000 Plain
+assert_file_has "$saved_path" "branch: none"
+assert_file_has "$saved_path" "commit: none"
+end
+
+# --- show ---
+
+begin show_prints_file
+cd "$test_root/plain"
+run show "$saved_path"
+assert_code 0
+assert_out "$(cat "$saved_path")"
+end
+
+begin show_refuses_outside
+cd "$test_root/plain"
+run show /etc/passwd
+assert_code 2
+mkdir -p "$test_root/elsewhere"
+cp "$saved_path" "$test_root/elsewhere/rover-20261211-100000.md"
+run show "$test_root/elsewhere/rover-20261211-100000.md"
+assert_code 2
+run show "$(dirname "$saved_path")/../elsewhere/rover-20261211-100000.md"
+assert_code 2
+end
+
+begin show_missing
+cd "$test_root/plain"
+run show "$(dirname "$saved_path")/rover-20200101-000000.md"
+assert_code 1
+end
+
+begin unknown_subcommand
+run frobnicate
+assert_code 2
+assert_err_has "usage:"
+run
+assert_code 2
+end
+
+# --- latest ---
+
+begin latest_empty
+make_repo "$test_root/listing"
+cd "$test_root/listing"
+run latest
+assert_code 1
+assert_err_has "no rovers for"
+end
+
+begin latest_picks_newest
+cd "$test_root/listing"
+save_at 20261210-090000 "Older work"
+older_path=$saved_path
+save_at 20261211-143005 "Fix: Parser crash" blocked
+newer_path=$saved_path
+run latest
+assert_code 0
+assert_out "$newer_path"
+end
+
+# --- find ---
+
+begin find_timestamp_prefix
+cd "$test_root/listing"
+run find 20261211
+assert_code 0
+assert_out "$newer_path"
+run find 2026121
+assert_code 3
+assert_out "$newer_path"$'\n'"$older_path"
+end
+
+begin find_title_case_insensitive
+cd "$test_root/listing"
+run find parser
+assert_code 0
+assert_out "$newer_path"
+end
+
+begin find_multi_word_query
+cd "$test_root/listing"
+run find PARSER crash
+assert_code 0
+assert_out "$newer_path"
+end
+
+begin find_title_with_colon
+cd "$test_root/listing"
+run find "fix: parser"
+assert_code 0
+assert_out "$newer_path"
+end
+
+begin find_no_match
+cd "$test_root/listing"
+run find nothing-like-this
+assert_code 1
+assert_err_has "no rover matches"
+end
+
+begin find_skips_malformed
+make_repo "$test_root/malformed"
+cd "$test_root/malformed"
+save_at 20261211-120000 "Good one"
+good_path=$saved_path
+printf -- '---\nbranch: main\ncommit: none\n---\nno title\n' >"$(dirname "$good_path")/rover-20261211-130000.md"
+run find good
+assert_code 0
+assert_out "$good_path"
+assert_err_has "malformed rover:"
+assert_err_has "missing title"
+end
+
+# --- list ---
+
+begin list_empty
+make_repo "$test_root/empty-list"
+cd "$test_root/empty-list"
+run list
+assert_code 0
+assert_out "no rovers for $test_root/empty-list"
+end
+
+begin list_newest_first_and_full_title
+cd "$test_root/listing"
+run list
+assert_code 0
+[[ "$(printf '%s\n' "$out" | sed -n 1p)" == TIMESTAMP* ]] || fail "missing header"
+[[ "$(printf '%s\n' "$out" | sed -n 2p)" == "20261211-143005  blocked      main                  Fix: Parser crash" ]] ||
+  fail "bad first row: $(printf '%s\n' "$out" | sed -n 2p)"
+[[ "$(printf '%s\n' "$out" | sed -n 3p)" == 20261210-090000* ]] || fail "rows not newest first"
+end
+
+begin list_ignores_body_rule_line
+cd "$test_root/reject"
+run list
+assert_out_has "done         main                  Rule line"
+assert_out_lacks "wrong"
+end
+
+begin list_reports_malformed_keeps_others
+cd "$test_root/malformed"
+save_at 20261211-140000 "Second good"
+run list
+assert_code 0
+[[ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" == 3 ]] || fail "expected header and two rows: $out"
+assert_out_has "Good one"
+assert_out_has "Second good"
+assert_err_has "rover-20261211-130000.md: missing title"
+end
+
+# --- drift ---
+
+# Creates a fresh repo, cds into it, and saves a rover there.
+drift_setup() {
+  make_repo "$test_root/drift-$1"
+  cd "$test_root/drift-$1"
+  save_at 20261211-100000 "Drift $1"
+}
+
+begin drift_none
+drift_setup none
+run drift "$saved_path"
+assert_code 0
+assert_out "no drift"
+end
+
+begin drift_new_commits
+drift_setup commits
+commit_empty one
+commit_empty two
+run drift "$saved_path"
+assert_out "2 commits since rover on main"
+end
+
+begin drift_branch_switch_not_rewrite
+drift_setup switch
+git checkout -q -b feature
+commit_empty on-feature
+run drift "$saved_path"
+assert_out "branch changed: main -> feature"
+assert_out_lacks "history rewritten"
+end
+
+begin drift_rewritten
+drift_setup rewritten
+git commit -q --amend --allow-empty -m rewritten
+run drift "$saved_path"
+assert_out_has "history rewritten: saved commit"
+assert_out_has "is not on main"
+assert_out_lacks "commits since"
+end
+
+begin drift_branch_deleted
+make_repo "$test_root/drift-deleted"
+cd "$test_root/drift-deleted"
+git checkout -q -b feature
+save_at 20261211-100000 "On feature"
+git checkout -q main
+git branch -q -D feature
+run drift "$saved_path"
+assert_out "branch changed: feature -> main"$'\n'"saved branch no longer exists: feature"
+end
+
+begin drift_uncommitted
+drift_setup uncommitted
+touch new-file
+run drift "$saved_path"
+assert_out "uncommitted changes present"
+end
+
+begin drift_detached
+make_repo "$test_root/drift-detached"
+cd "$test_root/drift-detached"
+git checkout -q --detach
+save_at 20261211-100000 Detached
+git checkout -q main
+commit_empty after
+git checkout -q --detach
+run drift "$saved_path"
+assert_out "1 commits since rover on HEAD"
+end
+
+begin drift_unborn
+mkdir -p "$test_root/drift-unborn"
+cd "$test_root/drift-unborn"
+git init -q -b main
+save_at 20261211-100000 Unborn
+touch new-file
+run drift "$saved_path"
+assert_code 0
+assert_out "uncommitted changes present"
+end
+
+begin drift_not_git
+cd "$test_root/plain"
+run drift "$(dirname "$("$redrover" latest)")/rover-20261211-100000.md"
+assert_code 0
+assert_out "drift not checked: not a git repository"
+end
+
+begin drift_malformed
+cd "$test_root/malformed"
+run drift "$(dirname "$good_path")/rover-20261211-130000.md"
+assert_code 1
+assert_err_has "malformed rover:"
+run drift "$(dirname "$good_path")/rover-20200101-000000.md"
+assert_code 1
+end
+
+# --- review fixes ---
+
+begin directory_same_in_every_locale
+make_repo "$test_root/café proj"
+cd "$test_root/café proj"
+c_locale_directory="$(LC_ALL=C "$redrover" directory)"
+utf8_locale_directory="$(LC_ALL=en_US.UTF-8 "$redrover" directory 2>/dev/null)"
+[[ "$c_locale_directory" == "$utf8_locale_directory" ]] ||
+  fail "locales disagree: [$c_locale_directory] vs [$utf8_locale_directory]"
+[[ "$c_locale_directory" == *"-caf---proj/redrover" ]] || fail "unexpected encoding: $c_locale_directory"
+end
+
+begin find_numeric_title_word
+make_repo "$test_root/numeric"
+cd "$test_root/numeric"
+save_at 20261211-100000 "Fix 404 errors: part 2"
+numeric_path=$saved_path
+run find 404
+assert_code 0
+assert_out "$numeric_path"
+run find 2026
+assert_code 0
+assert_out "$numeric_path"
+end
+
+begin find_words_any_order
+make_repo "$test_root/words"
+cd "$test_root/words"
+save_at 20261211-100000 "Login fix"
+login_path=$saved_path
+run find fix login
+assert_code 0
+assert_out "$login_path"
+run find "fix login"
+assert_code 0
+assert_out "$login_path"
+run find fix logout
+assert_code 1
+run find "   "
+assert_code 2
+end
+
+# --- context ---
+
+begin context_outside_git
+mkdir -p "$test_root/context-plain"
+cd "$test_root/context-plain"
+run context
+assert_code 0
+assert_out "not a git repository"
+end
+
+begin context_clean_repo
+make_repo "$test_root/context-clean"
+cd "$test_root/context-clean"
+run context
+assert_code 0
+[[ "$out" =~ ^"== status"$'\n'"clean"$'\n'"== unstaged"$'\n'"none"$'\n'"== staged"$'\n'"none"$'\n'"== log"$'\n'[0-9a-f]+" initial"$ ]] ||
+  fail "unexpected clean context: [$out]"
+end
+
+begin context_unborn_branch
+mkdir -p "$test_root/context-unborn"
+cd "$test_root/context-unborn"
+git init -q -b main
+run context
+assert_code 0
+assert_out "$(printf '== status\nclean\n== unstaged\nnone\n== staged\nnone\n== log\nno commits yet')"
+end
+
+begin context_staged_unstaged_untracked
+make_repo "$test_root/context-changes"
+cd "$test_root/context-changes"
+printf 'one\n' >tracked.txt
+printf 'one\n' >staged.txt
+git add tracked.txt staged.txt
+git commit -q -m "add files"
+printf 'two\n' >>tracked.txt
+printf 'two\n' >>staged.txt
+git add staged.txt
+printf 'new\n' >untracked.txt
+run context
+assert_code 0
+status_section=${out#*== status$'\n'}
+status_section=${status_section%%$'\n'== unstaged*}
+unstaged_section=${out#*== unstaged$'\n'}
+unstaged_section=${unstaged_section%%$'\n'== staged*}
+staged_section=${out#*== staged$'\n'}
+staged_section=${staged_section%%$'\n'== log*}
+[[ "$status_section" == *" M tracked.txt"* && "$status_section" == *"M  staged.txt"* &&
+  "$status_section" == *"?? untracked.txt"* ]] || fail "status section wrong: [$status_section]"
+[[ "$unstaged_section" == *"tracked.txt"* && "$unstaged_section" != *"staged.txt"* ]] ||
+  fail "unstaged section wrong: [$unstaged_section]"
+[[ "$staged_section" == *"staged.txt"* && "$staged_section" != *"tracked.txt"* ]] ||
+  fail "staged section wrong: [$staged_section]"
+end
+
+begin context_log_limited_to_five
+make_repo "$test_root/context-log"
+cd "$test_root/context-log"
+for number in 1 2 3 4 5 6 7; do commit_empty "change $number"; done
+run context
+assert_code 0
+log_section=${out#*== log$'\n'}
+[[ "$(printf '%s\n' "$log_section" | wc -l | tr -d ' ')" == 5 ]] ||
+  fail "expected 5 log lines, got [$log_section]"
+assert_out_has "change 7"
+assert_out_has "change 3"
+assert_out_lacks "change 2"
+assert_out_lacks "initial"
+end
+
+begin context_rejects_arguments
+make_repo "$test_root/context-arguments"
+cd "$test_root/context-arguments"
+run context extra
+assert_code 2
+assert_err_has "usage:"
+end

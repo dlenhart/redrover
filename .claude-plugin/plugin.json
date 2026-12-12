@@ -1,0 +1,10 @@
+{
+  "name": "redrover",
+  "version": "0.1.0",
+  "description": "Red rover, red rover, send my memory over: save a snapshot of where your work stands and resume it in a fresh session.",
+  "author": {
+    "name": "dlenhart"
+  },
+  "license": "MIT",
+  "keywords": ["session", "context", "resume", "snapshot"]
+}
