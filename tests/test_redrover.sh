@@ -9,7 +9,7 @@ test_root="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$test_root"' EXIT
 export HOME="$test_root/home"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-unset REDROVER_TIMESTAMP
+unset REDROVER_TIMESTAMP CLAUDE_CODE_SESSION_ID
 mkdir -p "$HOME"
 
 current_test=""
@@ -803,4 +803,34 @@ run delete
 assert_code 2
 run delete --all extra
 assert_code 2
+end
+
+# --- session ---
+
+begin save_stamps_session_id
+make_repo "$test_root/session"
+cd "$test_root/session"
+saved_path="$(rover_text "With session" | CLAUDE_CODE_SESSION_ID=a3e22494-3fe7-47d2-8b6d-f72352204cd2 \
+  REDROVER_TIMESTAMP=20261211-100000 "$redrover" save)" || fail "save failed"
+assert_file_has "$saved_path" "session: a3e22494-3fe7-47d2-8b6d-f72352204cd2"
+end
+
+begin save_stamps_session_none_outside_claude_code
+cd "$test_root/session"
+save_at 20261211-110000 "Without session"
+assert_file_has "$saved_path" "session: none"
+end
+
+begin save_rejects_bad_session_id_and_input_session
+cd "$test_root/session"
+code=0
+out="$(rover_text "Bad session" | CLAUDE_CODE_SESSION_ID='x y' REDROVER_TIMESTAMP=20261211-120000 \
+  "$redrover" save 2>"$test_root/stderr")" || code=$?
+err="$(cat "$test_root/stderr")"
+assert_code 2
+assert_err_has "bad CLAUDE_CODE_SESSION_ID"
+[[ ! -e "$(dirname "$saved_path")/rover-20261211-120000.md" ]] || fail "rover written despite bad session id"
+run_with_input "$(printf -- '---\ntitle: Sneaky\nsession: abc\n---\nbody\n')" save
+assert_code 2
+assert_err_has "input must not set session; save fills it in"
 end

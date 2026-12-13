@@ -59,8 +59,17 @@ For development, load it for one session without installing: `claude --plugin-di
   Claude Code's own folder name), and every subfolder of a repo shares one rover folder. Rovers
   never land inside a repo.
 - **Files:** `rover-YYYYMMDD-HHMMSS.md`, local time. Frontmatter records the title, status
-  (`in-progress` or `done`), creation time, project, branch and commit; the body follows a
+  (`in-progress` or `done`), creation time, project, branch, commit and session; the body follows a
   fixed set of sections, with Failed Approaches always present.
+- **Session:** `save` stamps `session` from `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in Bash
+  commands (`none` outside Claude Code; a value that isn't letters, digits and `-` is rejected).
+  When a rover turns out too thin, `resume` points to `claude --resume <session>` for the full
+  conversation, which works until Claude Code cleans up old transcripts (`cleanupPeriodDays`).
+- **Open questions and guesses:** `create` marks items that need the user's decision
+  **(waiting on user)** and anything not checked in the session **(unverified)**. `resume` lists
+  the waiting items in its summary, gets an answer before working on them, and checks unverified
+  claims before relying on them. Current State also records what matters outside the repo: other
+  repos, pull requests, tickets, running services.
 - **Status:** says whether a rover has been picked up yet. `save` stamps every new rover
   `in-progress`, since it exists to be resumed; input that sets a status is rejected. `resume`
   marks a rover `done` once the user confirms continuing from it, and a superseding `create` marks
@@ -73,6 +82,11 @@ For development, load it for one session without installing: `claude --plugin-di
   The link lives in the newer rover; the older one only has its status changed. `save` rejects a
   `supersedes` that names no rover in the project, and `create` reports the link, or a likely
   duplicate it didn't link.
+- **Plans and size:** `create` keeps the plan the work follows: a plan file's path and next step,
+  or the remaining steps verbatim when the plan lives only in the conversation, and exactly where a
+  half-done step stopped. Work completed in earlier rovers is summarized in a line or two, so a
+  chain of rovers doesn't grow with each save; earlier decisions and failed approaches are kept,
+  one short line each.
 - **Listing:** `list` shows the newest `DEFAULT_ROVERS_PER_PROJECT` rovers (default 10), `done`
   ones included so they can be resumed again. There is no status filter. `find`, and so `resume`
   and `prune`, still search every rover, so an older one can be reached by timestamp or title.

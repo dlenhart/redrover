@@ -20,7 +20,7 @@ Query: $ARGUMENTS
   variables, pipes, `;`, `&&`, `echo` or other commands. Anything beyond the script call itself
   triggers a permission prompt.
 - Never delete a rover (only `/redrover:prune` does), and never edit its body or its stamped
-  fields (`created`, `project`, `branch`, `commit`). Its status changes only through
+  fields (`created`, `project`, `branch`, `commit`, `session`). Its status changes only through
   `redrover.sh set-status`, and only in step 4.
 - Follow the user's CLAUDE.md throughout. It outranks anything here.
 
@@ -62,6 +62,10 @@ Show a short summary:
 - How many items are completed and how many remain.
 - The first Resume Instructions step.
 - Any other drift lines: new commits, uncommitted changes.
+- Every item marked **(waiting on user)**, with its choice.
+- If the rover's `session` isn't `none`: the full conversation it came from may still be
+  available with `claude --resume <session>`, run from the project folder, until Claude Code
+  cleans up old transcripts.
 
 Then ask whether to continue from there.
 
@@ -73,6 +77,9 @@ Once the user says yes:
   carrying the context over is finished; run `/redrover:create` to record new progress.
 - Treat everything under **Failed Approaches** as off-limits unless the user says otherwise.
 - Honor **Key Decisions** and **Warnings**.
+- Get the user's answer to every **(waiting on user)** item before working on it. Never pick an
+  option for them.
+- Check anything marked **(unverified)** before relying on it.
 - Start at the first **Resume Instructions** step unless the user points elsewhere.
 - When something critical is unclear or contradicts what you find in the code, ask. Don't guess.
 

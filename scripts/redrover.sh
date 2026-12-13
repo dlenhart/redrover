@@ -8,9 +8,10 @@ set -euo pipefail
 
 readonly ALLOWED_STATUSES="in-progress done"
 readonly REQUIRED_FIELDS="title branch commit"
-readonly STAMPED_FIELDS="status created project branch commit"
+readonly STAMPED_FIELDS="status created project branch commit session"
 readonly ROVER_FILE_PATTERN='^rover-[0-9]{8}-[0-9]{6}\.md$'
 readonly TIMESTAMP_PATTERN='^[0-9]{8}-[0-9]{6}$'
+readonly SESSION_ID_PATTERN='^[A-Za-z0-9-]+$'
 readonly TIMESTAMP_QUERY_PATTERN='^[0-9]{1,8}(-[0-9]{0,6})?$'
 readonly DEFAULT_LIST_LIMIT=10
 
@@ -65,6 +66,18 @@ current_branch() {
     return 0
   fi
   echo detached
+}
+
+# Claude Code sets CLAUDE_CODE_SESSION_ID in Bash commands; it names the session's transcript, so
+# `claude --resume <id>` can recover the full conversation while the transcript still exists.
+current_session() {
+  local session=${CLAUDE_CODE_SESSION_ID:-}
+  if [[ -z "$session" ]]; then
+    echo none
+    return 0
+  fi
+  [[ "$session" =~ $SESSION_ID_PATTERN ]] || fail 2 "bad CLAUDE_CODE_SESSION_ID: $session"
+  printf '%s\n' "$session"
 }
 
 current_commit() {
@@ -135,7 +148,7 @@ rover_files_newest_first() {
 
 save_rover() {
   [[ $# -eq 0 ]] || usage
-  local input field timestamp offset created stamped_lines directory target title supersedes
+  local input field timestamp offset created session stamped_lines directory target title supersedes
   # Global, because the EXIT trap runs after this function's locals are gone.
   save_input_file=$(mktemp)
   trap 'rm -f "$save_input_file"' EXIT
@@ -161,10 +174,11 @@ save_rover() {
   timestamp=${REDROVER_TIMESTAMP:-$(date +%Y%m%d-%H%M%S)}
   [[ "$timestamp" =~ $TIMESTAMP_PATTERN ]] || fail 2 "bad REDROVER_TIMESTAMP: $timestamp"
   offset=$(date +%z)
+  session=$(current_session)
   created="${timestamp:0:4}-${timestamp:4:2}-${timestamp:6:2}T${timestamp:9:2}:${timestamp:11:2}:${timestamp:13:2}${offset}"
   # Every rover starts in-progress: it waits to be picked up. resume marks it done.
-  stamped_lines=$(printf 'status: in-progress\ncreated: %s\nproject: %s\nbranch: %s\ncommit: %s' \
-    "$created" "$(project_root)" "$(current_branch)" "$(current_commit)")
+  stamped_lines=$(printf 'status: in-progress\ncreated: %s\nproject: %s\nbranch: %s\ncommit: %s\nsession: %s' \
+    "$created" "$(project_root)" "$(current_branch)" "$(current_commit)" "$session")
 
   directory=$(rover_directory)
   target="$directory/rover-$timestamp.md"
