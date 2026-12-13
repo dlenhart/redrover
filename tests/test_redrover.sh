@@ -698,3 +698,109 @@ run_with_input "$(printf -- '---\ntitle: Other work\nstatus: done\n---\nbody\n')
 assert_code 2
 assert_err_has "input must not set status; save fills it in"
 end
+
+# --- list limit ---
+
+begin list_shows_newest_ten_by_default
+make_repo "$test_root/list-limit"
+cd "$test_root/list-limit"
+for minute in 00 01 02 03 04 05 06 07 08 09 10 11; do
+  save_at "20261211-10${minute}00" "Work $minute"
+done
+run list
+assert_code 0
+[[ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" == 11 ]] || fail "expected header and ten rows: $out"
+[[ "$(printf '%s\n' "$out" | sed -n 2p)" == 20261211-101100* ]] || fail "newest not first: $out"
+assert_out_has "Work 02"
+assert_out_lacks "Work 01"
+assert_out_lacks "Work 00"
+end
+
+begin list_honors_rovers_per_project_setting
+cd "$test_root/list-limit"
+DEFAULT_ROVERS_PER_PROJECT=3 run list
+assert_code 0
+[[ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" == 4 ]] || fail "expected header and three rows: $out"
+assert_out_has "Work 09"
+assert_out_lacks "Work 08"
+end
+
+begin list_rejects_bad_rovers_per_project_setting
+cd "$test_root/list-limit"
+for bad in 0 -1 abc 1.5 ''; do
+  DEFAULT_ROVERS_PER_PROJECT=$bad run list
+  if [[ -z "$bad" ]]; then
+    assert_code 0
+    continue
+  fi
+  assert_code 2
+  assert_err_has "DEFAULT_ROVERS_PER_PROJECT must be a positive whole number"
+done
+end
+
+begin find_still_reaches_rovers_past_the_list_limit
+cd "$test_root/list-limit"
+run find "work 00"
+assert_code 0
+assert_out_has "rover-20261211-100000.md"
+end
+
+# --- delete ---
+
+begin delete_selected_rovers
+make_repo "$test_root/delete-some"
+cd "$test_root/delete-some"
+save_at 20261211-100000 "First"
+first_path=$saved_path
+save_at 20261211-110000 "Second"
+second_path=$saved_path
+save_at 20261211-120000 "Third"
+third_path=$saved_path
+run delete "$first_path" "$third_path"
+assert_code 0
+assert_out "$(printf 'deleted: %s\ndeleted: %s' "$first_path" "$third_path")"
+[[ ! -e "$first_path" && ! -e "$third_path" ]] || fail "selected rovers still exist"
+[[ -f "$second_path" ]] || fail "unselected rover was deleted"
+end
+
+begin delete_checks_every_path_before_removing_any
+cd "$test_root/delete-some"
+run delete "$second_path" /etc/passwd
+assert_code 2
+[[ -f "$second_path" ]] || fail "a rejected delete removed a rover"
+run delete "$second_path" "$(dirname "$second_path")/rover-20200101-000000.md"
+assert_code 1
+assert_err_has "no such rover"
+[[ -f "$second_path" ]] || fail "a rejected delete removed a rover"
+mkdir -p "$test_root/delete-elsewhere"
+cp "$second_path" "$test_root/delete-elsewhere/"
+run delete "$test_root/delete-elsewhere/$(basename "$second_path")"
+assert_code 2
+assert_err_has "refusing path outside rover folder"
+[[ -f "$test_root/delete-elsewhere/$(basename "$second_path")" ]] || fail "deleted a file outside the folder"
+end
+
+begin delete_all_includes_malformed
+make_repo "$test_root/delete-all"
+cd "$test_root/delete-all"
+save_at 20261211-100000 "Keep nothing"
+directory="$(dirname "$saved_path")"
+printf -- '---\nbranch: main\ncommit: none\n---\nno title\n' >"$directory/rover-20261211-110000.md"
+printf 'not a rover\n' >"$directory/notes.md"
+run delete --all
+assert_code 0
+assert_out_has "deleted: $directory/rover-20261211-110000.md"
+assert_out_has "deleted: $saved_path"
+[[ "$(ls -A "$directory")" == notes.md ]] || fail "expected only notes.md left: $(ls -A "$directory")"
+run delete --all
+assert_code 1
+assert_err_has "no rovers for"
+end
+
+begin delete_usage
+cd "$test_root/delete-all"
+run delete
+assert_code 2
+run delete --all extra
+assert_code 2
+end

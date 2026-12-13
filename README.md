@@ -8,8 +8,21 @@ session can pick it up without the old conversation.
 
 ```
 /redrover:create [focus]                          # save a rover of the current work
-/redrover:list                                    # show this project's rovers, newest first
+/redrover:list                                    # show this project's newest rovers, newest first
 /redrover:resume [timestamp | words from title]   # load the newest rover, or a chosen one
+/redrover:prune [all | timestamps | title words]  # delete all or chosen rovers, after confirming
+```
+
+## Settings
+
+| Variable | Default | Effect |
+|---|---|---|
+| `DEFAULT_ROVERS_PER_PROJECT` | `10` | How many rovers `/redrover:list` shows, newest first, of every status. Must be a positive whole number. |
+
+Set it in your environment, or in `settings.json`:
+
+```json
+{ "env": { "DEFAULT_ROVERS_PER_PROJECT": "20" } }
 ```
 
 ## Install
@@ -31,8 +44,9 @@ For development, load it for one session without installing: `claude --plugin-di
 | `.claude-plugin/marketplace.json` | Lets this repo act as its own marketplace for `/plugin install` |
 | `skills/create/SKILL.md` | `/redrover:create`: gathers context, composes the rover, links it to a rover it continues, saves it |
 | `skills/list/SKILL.md` | `/redrover:list` |
+| `skills/prune/SKILL.md` | `/redrover:prune`: picks all or chosen rovers, asks "Are you sure…?", then deletes |
 | `skills/resume/SKILL.md` | `/redrover:resume`: finds a rover, checks drift, summarizes, asks before continuing |
-| `scripts/redrover.sh` | Reads and writes every rover and gathers repo state for `create`; the only thing that touches rover files |
+| `scripts/redrover.sh` | Reads, writes and deletes every rover and gathers repo state for `create`; the only thing that touches rover files |
 | `hooks/hooks.json` | Registers the SessionStart hook |
 | `hooks/session-start.sh` | SessionStart hook that reminds Claude when saved rovers exist |
 | `tests/` | Tests for the script and the hook |
@@ -59,15 +73,26 @@ For development, load it for one session without installing: `claude --plugin-di
   The link lives in the newer rover; the older one only has its status changed. `save` rejects a
   `supersedes` that names no rover in the project, and `create` reports the link, or a likely
   duplicate it didn't link.
+- **Listing:** `list` shows the newest `DEFAULT_ROVERS_PER_PROJECT` rovers (default 10), `done`
+  ones included so they can be resumed again. There is no status filter. `find`, and so `resume`
+  and `prune`, still search every rover, so an older one can be reached by timestamp or title.
+  It ends by pointing to `/redrover:resume` to load a rover and `/redrover:prune` to remove one.
+- **Pruning:** `prune` asks whether to remove all rovers or which ones, then asks "Are you sure you
+  want to remove …?" and deletes only after a yes. `redrover.sh delete <file>...` checks every
+  path is a rover in this project's folder before removing any; `redrover.sh delete --all`
+  removes every rover file in the folder, malformed ones included.
 - **Finding one:** `resume` matches a timestamp prefix (`20261211`, `20261211-1430`) or every word
   of the query anywhere in the title, in any order, ignoring case.
 - **Resume** reports drift since the rover (new commits, a branch change, rewritten history,
   uncommitted changes, a newer rover that supersedes it), summarizes it, and asks before
   continuing.
-- **Fixed records:** the plugin never edits a rover's body or its stamped fields and never deletes a
-  rover. Status is the only thing that changes after a save, and only through `set-status`.
-- **Typed commands only:** every skill sets `disable-model-invocation`, so Claude never runs one on
-  its own.
+- **Fixed records:** the plugin never edits a rover's body or its stamped fields, and only `prune`
+  deletes a rover. Status is the only thing that changes after a save, and only through
+  `set-status`.
+- **Who can run what:** Claude can run `list` and `resume` on its own when you ask in plain words
+  ("show my rovers", "resume the parser work"). `resume` still asks before continuing, and only
+  marks a rover `done` after you say yes. `create` and `prune` set `disable-model-invocation`, so
+  they run only when you type them: Claude never saves or deletes rovers on its own.
 - **Reminder at session start:** `hooks/hooks.json` registers `hooks/session-start.sh` for
   `startup`, `clear` and `compact` (not `claude --resume`), with a 10-second timeout. If the project
   has rovers, it shows an on-screen message (`systemMessage`) with how many there are and which is
@@ -77,10 +102,12 @@ For development, load it for one session without installing: `claude --plugin-di
   message is itself a `/redrover:` command, which already covers it; the hook runs before that
   message exists, so it can't decide this itself. It prints nothing otherwise, never stops a
   session from starting, and reads only the newest rover so it stays fast.
-- **No permission prompts:** every rover read and write goes through `scripts/redrover.sh`. Each
-  skill pre-approves it with `allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/redrover.sh:*)`,
-  and nothing else. `create` gets git status, diff stats and recent commits from
-  `redrover.sh context`, along with the newest rovers, rather than running git itself. Claude Code expands `${CLAUDE_PLUGIN_ROOT}`
+- **Few permission prompts:** every rover read and write goes through `scripts/redrover.sh`, which
+  each skill pre-approves with `allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/redrover.sh:*)`,
+  and nothing else. In manual mode, `create`'s save step can still prompt, depending on what the
+  rover contains; choose "don't ask again" for `redrover.sh save` or use auto mode to skip it.
+  `create` gets git status, diff stats and recent commits from `redrover.sh context`, along with
+  the newest rovers, rather than running git itself. Claude Code expands `${CLAUDE_PLUGIN_ROOT}`
   in that frontmatter, so the rule follows the plugin wherever it's installed. A command that wraps
   the script in shell variables, pipes, `;` or `&&` falls outside the rule and prompts, so each
   skill tells Claude to run every command on its own, exactly as written.

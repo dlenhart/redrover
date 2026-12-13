@@ -23,9 +23,9 @@ conversation. If a focus is given above, give that part of the work extra weight
 - Run each command exactly as written here, as its own Bash call. Don't wrap it in shell
   variables, pipes, `;`, `&&`, `echo` or other commands. Anything beyond the script call itself
   triggers a permission prompt.
-- Never delete a rover, and never edit its body or its stamped fields (`created`, `project`,
-  `branch`, `commit`). Its status changes only through `redrover.sh set-status`, and only in
-  step 3.
+- Never delete a rover (only `/redrover:prune` does), and never edit its body or its stamped
+  fields (`created`, `project`, `branch`, `commit`). Its status changes only through
+  `redrover.sh set-status`, and only in step 3.
 - Follow the user's CLAUDE.md throughout. It outranks anything here.
 
 Below, `redrover.sh` is short for `${CLAUDE_PLUGIN_ROOT}/scripts/redrover.sh`. Always call it by
@@ -113,4 +113,5 @@ it) plus `rover-<timestamp>.md`.
 Reply with the path the script printed and the title. If it supersedes a rover, name that rover's
 timestamp and title and say it is now `done`. If a recent rover looked like the same work but you
 didn't set `supersedes`, because it was already `done` or the match was unclear, say so, so the
-user can spot a duplicate. Nothing else is written, and nothing is committed.
+user can spot a duplicate. Otherwise say nothing about superseding. Nothing else is written, and
+nothing is committed.

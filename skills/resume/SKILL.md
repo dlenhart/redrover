@@ -1,8 +1,7 @@
 ---
 name: resume
-description: Loads a saved rover, checks how the repo has drifted since, and continues the work. Use when the user types /redrover:resume.
+description: Loads a saved rover, checks how the repo has drifted since, and continues the work. Use when the user types /redrover:resume, or asks to resume, pick up or continue work saved in a rover.
 argument-hint: "[timestamp | words from the title]"
-disable-model-invocation: true
 allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/redrover.sh:*)
 ---
 
@@ -20,9 +19,9 @@ Query: $ARGUMENTS
 - Run each command exactly as written here, as its own Bash call. Don't wrap it in shell
   variables, pipes, `;`, `&&`, `echo` or other commands. Anything beyond the script call itself
   triggers a permission prompt.
-- Never delete a rover, and never edit its body or its stamped fields (`created`, `project`,
-  `branch`, `commit`). Its status changes only through `redrover.sh set-status`, and only in
-  step 4.
+- Never delete a rover (only `/redrover:prune` does), and never edit its body or its stamped
+  fields (`created`, `project`, `branch`, `commit`). Its status changes only through
+  `redrover.sh set-status`, and only in step 4.
 - Follow the user's CLAUDE.md throughout. It outranks anything here.
 
 Below, `redrover.sh` is short for `${CLAUDE_PLUGIN_ROOT}/scripts/redrover.sh`. Always call it by

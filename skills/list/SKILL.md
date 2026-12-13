@@ -1,7 +1,6 @@
 ---
 name: list
-description: Lists this project's saved rovers, newest first. Use when the user types /redrover:list.
-disable-model-invocation: true
+description: Lists this project's newest saved rovers, newest first. Use when the user types /redrover:list, or asks to see their saved rovers or what work was saved earlier.
 allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/redrover.sh:*)
 ---
 
@@ -17,14 +16,17 @@ allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/scripts/redrover.sh:*)
 - Run each command exactly as written here, as its own Bash call. Don't wrap it in shell
   variables, pipes, `;`, `&&`, `echo` or other commands. Anything beyond the script call itself
   triggers a permission prompt.
-- Never edit or delete a rover. This command never changes a status either.
+- Never edit or delete a rover. This command never changes a status either. Only
+  `/redrover:prune` deletes rovers.
 - Follow the user's CLAUDE.md throughout. It outranks anything here.
 
 ## Flow
 
 Run `${CLAUDE_PLUGIN_ROOT}/scripts/redrover.sh list` and show its output to the user as is, along
-with any `malformed rover:` lines from stderr.
+with any `malformed rover:` lines from stderr. It lists the newest rovers of every status, 10 unless
+the user set `DEFAULT_ROVERS_PER_PROJECT`.
 
 If there are rovers, end with:
 
-Load one with `/redrover:resume <timestamp>` or `/redrover:resume <word from the title>`.
+Load one with `/redrover:resume <timestamp>` or `/redrover:resume <word from the title>`, or
+remove one with `/redrover:prune <timestamp>`.

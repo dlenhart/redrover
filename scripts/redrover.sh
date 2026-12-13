@@ -12,6 +12,7 @@ readonly STAMPED_FIELDS="status created project branch commit"
 readonly ROVER_FILE_PATTERN='^rover-[0-9]{8}-[0-9]{6}\.md$'
 readonly TIMESTAMP_PATTERN='^[0-9]{8}-[0-9]{6}$'
 readonly TIMESTAMP_QUERY_PATTERN='^[0-9]{1,8}(-[0-9]{0,6})?$'
+readonly DEFAULT_LIST_LIMIT=10
 
 fail() {
   local exit_code=$1
@@ -29,6 +30,7 @@ usage: redrover.sh directory
        redrover.sh latest
        redrover.sh find <timestamp-prefix | words from the title>
        redrover.sh list
+       redrover.sh delete <--all | file...>
        redrover.sh summary
        redrover.sh drift <file>
        redrover.sh context
@@ -277,22 +279,51 @@ print_rover_row() {
     "$(read_field "$file" branch)" "$(read_field "$file" title)"
 }
 
+# The user sets DEFAULT_ROVERS_PER_PROJECT (for example in settings.json "env") to change
+# how many rovers list shows.
+list_limit() {
+  local limit=${DEFAULT_ROVERS_PER_PROJECT:-$DEFAULT_LIST_LIMIT}
+  [[ "$limit" =~ ^[1-9][0-9]*$ ]] ||
+    fail 2 "DEFAULT_ROVERS_PER_PROJECT must be a positive whole number, got '$limit'"
+  printf '%s\n' "$limit"
+}
+
 list_rovers() {
   [[ $# -eq 0 ]] || usage
-  local files file reason
-  files=$(rover_files_newest_first)
-  if [[ -z "$files" ]]; then
+  local limit
+  limit=$(list_limit)
+  if [[ -z "$(rover_files_newest_first)" ]]; then
     echo "no rovers for $(project_root)"
     return 0
   fi
   printf '%-15s  %-11s  %-20s  %s\n' TIMESTAMP STATUS BRANCH TITLE
-  while IFS= read -r file; do
-    if ! reason=$(validate_frontmatter "$file"); then
-      report_malformed "$file" "$reason"
-      continue
-    fi
-    print_rover_row "$file"
-  done <<<"$files"
+  print_recent_rovers "$limit"
+}
+
+# Checks every path before removing any, so a bad path in the list deletes nothing.
+# --all removes every rover file in the folder, malformed ones included.
+delete_rovers() {
+  [[ $# -gt 0 ]] || usage
+  local path
+  local -a paths
+  if [[ "$1" == --all ]]; then
+    [[ $# -eq 1 ]] || usage
+    while IFS= read -r path; do
+      if [[ -n "$path" ]]; then
+        paths+=("$path")
+      fi
+    done <<<"$(rover_files_newest_first)"
+    [[ ${#paths[@]} -gt 0 ]] || fail 1 "no rovers for $(project_root)"
+  else
+    paths=("$@")
+  fi
+  for path in "${paths[@]}"; do
+    require_rover_path "$path"
+  done
+  for path in "${paths[@]}"; do
+    rm -- "$path" || fail 1 "could not delete $path"
+    printf 'deleted: %s\n' "$path"
+  done
 }
 
 # One tab-separated line for the session-start hook: count, then the newest rover's
@@ -458,6 +489,7 @@ main() {
     latest) latest_rover "$@" ;;
     find) find_rover "$@" ;;
     list) list_rovers "$@" ;;
+    delete) delete_rovers "$@" ;;
     summary) summarize_rovers "$@" ;;
     drift) check_drift "$@" ;;
     context) print_context "$@" ;;
