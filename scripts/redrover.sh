@@ -14,6 +14,8 @@ readonly TIMESTAMP_PATTERN='^[0-9]{8}-[0-9]{6}$'
 readonly SESSION_ID_PATTERN='^[A-Za-z0-9-]+$'
 readonly TIMESTAMP_QUERY_PATTERN='^[0-9]{1,8}(-[0-9]{0,6})?$'
 readonly DEFAULT_LIST_LIMIT=10
+# Keeps context short in a repo with hundreds of changed or untracked files.
+readonly CONTEXT_LINE_LIMIT=50
 
 fail() {
   local exit_code=$1
@@ -29,6 +31,7 @@ usage: redrover.sh directory
        redrover.sh show <file>
        redrover.sh set-status <file> <in-progress | done>
        redrover.sh latest
+       redrover.sh load [timestamp-prefix | words from the title]
        redrover.sh find <timestamp-prefix | words from the title>
        redrover.sh list
        redrover.sh delete <--all | file...>
@@ -149,6 +152,7 @@ rover_files_newest_first() {
 save_rover() {
   [[ $# -eq 0 ]] || usage
   local input field timestamp offset created session stamped_lines directory target title supersedes
+  local superseded_path=""
   # Global, because the EXIT trap runs after this function's locals are gone.
   save_input_file=$(mktemp)
   trap 'rm -f "$save_input_file"' EXIT
@@ -166,8 +170,12 @@ save_rover() {
   if supersedes=$(read_field "$input" supersedes); then
     [[ "$supersedes" =~ $TIMESTAMP_PATTERN ]] ||
       fail 2 "supersedes must be a rover timestamp (YYYYMMDD-HHMMSS), got '$supersedes'"
-    [[ -f "$(rover_directory)/rover-$supersedes.md" ]] ||
+    superseded_path="$(rover_directory)/rover-$supersedes.md"
+    [[ -f "$superseded_path" ]] ||
       fail 2 "supersedes names no rover in this project: $supersedes"
+    # Checked before writing, so marking it done below can't fail on a missing status line.
+    read_field "$superseded_path" status >/dev/null ||
+      fail 2 "superseded rover has no status line in its frontmatter: $superseded_path"
   fi
 
   # REDROVER_TIMESTAMP (YYYYMMDD-HHMMSS) pins "now"; only the tests set it.
@@ -191,7 +199,13 @@ save_rover() {
     NR > 1 && !inserted && $0 == "---" { print ENVIRON["STAMPED_LINES"]; inserted = 1 }
     { print }
   ' "$input" >"$target" || fail 1 "could not write $target"
+  set +o noclobber
   printf '%s\n' "$target"
+  # The newer rover now carries this work, so the one it continues has been picked up.
+  if [[ -n "$superseded_path" ]]; then
+    replace_status "$superseded_path" done
+    printf 'marked done: %s\n' "$superseded_path"
+  fi
 }
 
 # Fails unless path names a rover file inside this project's rover folder, so no
@@ -222,20 +236,25 @@ set_rover_status() {
   [[ " $ALLOWED_STATUSES " == *" $status "* ]] ||
     fail 2 "status must be one of: $ALLOWED_STATUSES (got '$status')"
   read_field "$path" status >/dev/null || fail 2 "rover has no status line in its frontmatter: $path"
+  replace_status "$path" "$status"
+  printf 'status: %s\n' "$status"
+}
 
-  # Global, because the EXIT trap runs after this function's locals are gone.
-  status_temp_file=$(mktemp "$(dirname "$path")/.set-status.XXXXXX")
-  trap 'rm -f "$status_temp_file"' EXIT
-  # Rewrites only the first status line inside the frontmatter, never one in the body.
-  awk -v status="$status" '
+# Rewrites only the first status line inside the frontmatter, never one in the body. Callers
+# check that the line exists. No EXIT trap, because save already owns one.
+replace_status() {
+  local path=$1 status=$2 temp_file
+  temp_file=$(mktemp "$(dirname "$path")/.set-status.XXXXXX") || fail 1 "could not create a temp file for $path"
+  # mv within one folder is atomic, so a failure never leaves a half-written rover.
+  if ! awk -v status="$status" '
     NR == 1 { print; next }
     !closed && $0 == "---" { closed = 1 }
     !closed && !replaced && index($0, "status: ") == 1 { print "status: " status; replaced = 1; next }
     { print }
-  ' "$path" >"$status_temp_file" || fail 1 "could not write $status_temp_file"
-  # mv within one folder is atomic, so a failure never leaves a half-written rover.
-  mv "$status_temp_file" "$path" || fail 1 "could not replace $path"
-  printf 'status: %s\n' "$status"
+  ' "$path" >"$temp_file" || ! mv "$temp_file" "$path"; then
+    rm -f "$temp_file"
+    fail 1 "could not update the status of $path"
+  fi
 }
 
 latest_rover() {
@@ -244,6 +263,33 @@ latest_rover() {
   files=$(rover_files_newest_first)
   [[ -n "$files" ]] || fail 1 "no rovers for $(project_root)"
   printf '%s\n' "${files%%$'\n'*}"
+}
+
+# Everything resume reads, in one call: the rover's path, its drift, then the rover itself, last
+# so its body can never be mistaken for a section marker. With no query it loads the newest.
+# When several rovers match it prints their rows and exits 3, like find.
+load_rover() {
+  local matches path find_code=0
+  if [[ $# -eq 0 ]]; then
+    matches=$(latest_rover) || exit $?
+  else
+    matches=$(find_rover "$@") || find_code=$?
+  fi
+  if [[ $find_code -eq 3 ]]; then
+    printf '%-15s  %-11s  %-20s  %s\n' TIMESTAMP STATUS BRANCH TITLE
+    while IFS= read -r path; do
+      if [[ -n "$path" ]]; then
+        print_rover_row "$path"
+      fi
+    done <<<"$matches"
+    exit 3
+  fi
+  [[ $find_code -eq 0 ]] || exit "$find_code"
+  path=$matches
+  printf 'path: %s\n== drift\n' "$path"
+  check_drift "$path"
+  echo "== rover"
+  cat "$path"
 }
 
 # True when every word appears somewhere in the title, in any order, ignoring case.
@@ -433,14 +479,35 @@ check_drift() {
   fi
 }
 
-# Prints whatever the git output says, or the placeholder when it is empty.
-print_or_placeholder() {
-  local text=$1 placeholder=$2
-  if [[ -n "$text" ]]; then
-    printf '%s\n' "$text"
-  else
+# Prints at most CONTEXT_LINE_LIMIT lines, then how many were left out.
+print_capped() {
+  local text=$1 placeholder=$2 line_count
+  if [[ -z "$text" ]]; then
     printf '%s\n' "$placeholder"
+    return 0
   fi
+  line_count=$(printf '%s\n' "$text" | wc -l | tr -d ' ')
+  printf '%s\n' "$text" | head -n "$CONTEXT_LINE_LIMIT"
+  if [[ $line_count -gt $CONTEXT_LINE_LIMIT ]]; then
+    printf '... %s more\n' $((line_count - CONTEXT_LINE_LIMIT))
+  fi
+}
+
+# Like print_capped, but always keeps diff --stat's last line, the files-changed summary.
+print_capped_stat() {
+  local text=$1 placeholder=$2 line_count
+  if [[ -z "$text" ]]; then
+    printf '%s\n' "$placeholder"
+    return 0
+  fi
+  line_count=$(printf '%s\n' "$text" | wc -l | tr -d ' ')
+  if [[ $line_count -le $((CONTEXT_LINE_LIMIT + 1)) ]]; then
+    printf '%s\n' "$text"
+    return 0
+  fi
+  printf '%s\n' "$text" | head -n "$CONTEXT_LINE_LIMIT"
+  printf '... %s more\n' $((line_count - 1 - CONTEXT_LINE_LIMIT))
+  printf '%s\n' "$text" | tail -n 1
 }
 
 # Everything create needs in one call, so its skill needs no git allow rules and the model
@@ -458,11 +525,11 @@ print_context() {
 
 print_git_context() {
   echo "== status"
-  print_or_placeholder "$(git status --short)" clean
+  print_capped "$(git status --short)" clean
   echo "== unstaged"
-  print_or_placeholder "$(git diff --stat)" none
+  print_capped_stat "$(git diff --stat)" none
   echo "== staged"
-  print_or_placeholder "$(git diff --cached --stat)" none
+  print_capped_stat "$(git diff --cached --stat)" none
   echo "== log"
   if [[ "$(current_commit)" == none ]]; then
     echo "no commits yet"
@@ -501,6 +568,7 @@ main() {
     show) show_rover "$@" ;;
     set-status) set_rover_status "$@" ;;
     latest) latest_rover "$@" ;;
+    load) load_rover "$@" ;;
     find) find_rover "$@" ;;
     list) list_rovers "$@" ;;
     delete) delete_rovers "$@" ;;

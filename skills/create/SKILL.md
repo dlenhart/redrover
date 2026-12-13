@@ -24,8 +24,8 @@ conversation. If a focus is given above, give that part of the work extra weight
   variables, pipes, `;`, `&&`, `echo` or other commands. Anything beyond the script call itself
   triggers a permission prompt.
 - Never delete a rover (only `/redrover:prune` does), and never edit its body or its stamped
-  fields (`created`, `project`, `branch`, `commit`, `session`). Its status changes only through
-  `redrover.sh set-status`, and only in step 3.
+  fields (`created`, `project`, `branch`, `commit`, `session`). Never change a status yourself:
+  `save` marks a superseded rover `done`.
 - Follow the user's CLAUDE.md throughout. It outranks anything here.
 
 Below, `redrover.sh` is short for `${CLAUDE_PLUGIN_ROOT}/scripts/redrover.sh`. Always call it by
@@ -116,13 +116,12 @@ ROVER
 
 If the body itself contains a line reading exactly `ROVER`, pick a different delimiter.
 
-If the save succeeded and the rover sets `supersedes`, close out the rover it continues:
-`redrover.sh set-status <path of that rover> done`. Its path is the rover folder (the save printed
-it) plus `rover-<timestamp>.md`.
+The first line printed is the new rover's path. When the rover sets `supersedes`, `save` also
+marks that rover `done` and prints `marked done: <its path>`.
 
 ## 4. Report
 
-Reply with the path the script printed and the title. If it supersedes a rover, name that rover's
+Reply with the new rover's path and the title. If it supersedes a rover, name that rover's
 timestamp and title and say it is now `done`. If a recent rover looked like the same work but you
 didn't set `supersedes`, because it was already `done` or the match was unclear, say so, so the
 user can spot a duplicate. Otherwise say nothing about superseding. Nothing else is written, and

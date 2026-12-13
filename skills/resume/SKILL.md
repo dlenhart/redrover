@@ -21,42 +21,38 @@ Query: $ARGUMENTS
   triggers a permission prompt.
 - Never delete a rover (only `/redrover:prune` does), and never edit its body or its stamped
   fields (`created`, `project`, `branch`, `commit`, `session`). Its status changes only through
-  `redrover.sh set-status`, and only in step 4.
+  `redrover.sh set-status`, and only in step 3.
 - Follow the user's CLAUDE.md throughout. It outranks anything here.
 
 Below, `redrover.sh` is short for `${CLAUDE_PLUGIN_ROOT}/scripts/redrover.sh`. Always call it by
 the full path.
 
-## 1. Find the rover
+## 1. Load the rover
 
-- No query above: run `redrover.sh latest`.
-- Otherwise: run `redrover.sh find <the query>`. A rover matches when its timestamp starts with the
+- No query above: run `redrover.sh load`, which loads the newest rover.
+- Otherwise: run `redrover.sh load <the query>`. A rover matches when its timestamp starts with the
   query (`20261211`, `20261211-1430`) or when every word of the query appears in its title, in any
   order, ignoring case.
 
 Then act on the exit code:
 
-- `0`: the one path printed is the rover.
-- `3`: several matched, and their paths are printed newest first. Run `redrover.sh list` and show
-  only the rows whose timestamps appear in those paths, so the user can choose by title. Ask which
-  one, then continue with that path.
+- `0`: the output is `path: <the rover's path>`, then `== drift` with how the repository has moved
+  since the rover was written, then `== rover` with the whole rover. Read all of it.
+- `3`: several matched, and the output is their rows, newest first. Show them so the user can
+  choose by title, ask which one, then run `redrover.sh load <its full timestamp>`.
 - `1`: nothing was found. Say so and stop. Don't look anywhere else.
 
 If stderr has `malformed rover:` lines, show them to the user too.
 
-## 2. Read it and check drift
-
-- Run `redrover.sh show <path>` and read the whole rover.
-- Run `redrover.sh drift <path>` to see how the repository has moved since the rover was written.
-
-## 3. Summarize and ask
+## 2. Summarize and ask
 
 Show a short summary:
 
 - **Drift first**, and prominently, if drift printed `branch changed`, `history rewritten` or
   `saved branch no longer exists`. The rover may not match the code any more.
 - **Superseded**, just as prominently, if drift printed `superseded by <timestamp>: <title>`. A
-  newer rover continues this work. Offer to load that one instead.
+  newer rover continues this work. Offer to load that one instead, with
+  `redrover.sh load <its timestamp>`.
 - The title and when it was created.
 - The goal.
 - How many items are completed and how many remain.
@@ -69,7 +65,7 @@ Show a short summary:
 
 Then ask whether to continue from there.
 
-## 4. Continue
+## 3. Continue
 
 Once the user says yes:
 

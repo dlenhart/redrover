@@ -581,13 +581,34 @@ end
 
 # --- supersedes ---
 
-begin save_accepts_supersedes
+begin save_accepts_supersedes_and_marks_it_done
 make_repo "$test_root/supersedes-ok"
 cd "$test_root/supersedes-ok"
-save_at 20261211-100000 "Login fix"
+save_at 20261211-100000 "Login fix" in-progress "$(printf '## Notes\nstatus: in-progress')"
+original_path=$saved_path
+before="$(cat "$original_path")"
 run_with_input "$(printf -- '---\ntitle: Login fix, part two\nsupersedes: 20261211-100000\n---\nbody\n')" save
 assert_code 0
-assert_file_has "$out" "supersedes: 20261211-100000"
+new_path="$(printf '%s\n' "$out" | sed -n 1p)"
+[[ "$(printf '%s\n' "$out" | sed -n 2p)" == "marked done: $original_path" ]] ||
+  fail "missing marked-done line: [$out]"
+assert_file_has "$new_path" "supersedes: 20261211-100000"
+assert_file_has "$new_path" "status: in-progress"
+[[ "$(cat "$original_path")" == "${before/status: in-progress/status: done}" ]] ||
+  fail "superseded rover changed beyond its status: [$(cat "$original_path")]"
+[[ -z "$(ls -A "$(dirname "$original_path")" | grep -v '^rover-')" ]] || fail "temp file left behind"
+end
+
+begin save_supersedes_rejects_rover_without_status_before_writing
+make_repo "$test_root/supersedes-no-status"
+cd "$test_root/supersedes-no-status"
+directory="$("$redrover" directory)"
+mkdir -p "$directory"
+printf -- '---\ntitle: Old\nbranch: main\ncommit: abc\n---\nbody\n' >"$directory/rover-20261211-100000.md"
+run_with_input "$(printf -- '---\ntitle: Next\nsupersedes: 20261211-100000\n---\nbody\n')" save
+assert_code 2
+assert_err_has "superseded rover has no status line"
+[[ "$(ls "$directory" | wc -l | tr -d ' ')" == 1 ]] || fail "a rejected save wrote a file"
 end
 
 begin save_rejects_bad_supersedes
@@ -833,4 +854,87 @@ assert_err_has "bad CLAUDE_CODE_SESSION_ID"
 run_with_input "$(printf -- '---\ntitle: Sneaky\nsession: abc\n---\nbody\n')" save
 assert_code 2
 assert_err_has "input must not set session; save fills it in"
+end
+
+# --- load ---
+
+begin load_prints_path_drift_then_rover
+make_repo "$test_root/load"
+cd "$test_root/load"
+save_at 20261211-100000 "Parser crash" in-progress "$(printf '== drift\nnot a marker')"
+parser_path=$saved_path
+save_at 20261211-110000 "Login fix"
+login_path=$saved_path
+run load parser
+assert_code 0
+assert_out "$(printf 'path: %s\n== drift\nno drift\n== rover\n%s' "$parser_path" "$(cat "$parser_path")")"
+end
+
+begin load_without_query_loads_newest
+cd "$test_root/load"
+run load
+assert_code 0
+[[ "$(printf '%s\n' "$out" | sed -n 1p)" == "path: $login_path" ]] || fail "not the newest: [$out]"
+end
+
+begin load_several_matches_prints_rows_and_exits_3
+cd "$test_root/load"
+run load 20261211
+assert_code 3
+[[ "$(printf '%s\n' "$out" | sed -n 1p)" == TIMESTAMP* ]] || fail "missing header: [$out]"
+[[ "$(printf '%s\n' "$out" | sed -n 2p)" == 20261211-110000*"Login fix" ]] || fail "bad rows: [$out]"
+[[ "$(printf '%s\n' "$out" | sed -n 3p)" == 20261211-100000*"Parser crash" ]] || fail "bad rows: [$out]"
+end
+
+begin load_no_match_and_no_rovers
+cd "$test_root/load"
+run load nothing-like-this
+assert_code 1
+assert_err_has "no rover matches"
+make_repo "$test_root/load-empty"
+cd "$test_root/load-empty"
+run load
+assert_code 1
+assert_err_has "no rovers for"
+end
+
+# --- context caps ---
+
+begin context_caps_status_and_stats
+make_repo "$test_root/context-big"
+cd "$test_root/context-big"
+for number in $(seq 1 60); do printf 'one\n' >"tracked-$number.txt"; done
+git add . && git commit -q -m "add files"
+for number in $(seq 1 60); do printf 'two\n' >>"tracked-$number.txt"; done
+for number in $(seq 1 70); do printf 'new\n' >"untracked-$number.txt"; done
+run context
+assert_code 0
+status_section=${out#*== status$'\n'}
+status_section=${status_section%%$'\n'== unstaged*}
+unstaged_section=${out#*== unstaged$'\n'}
+unstaged_section=${unstaged_section%%$'\n'== staged*}
+[[ "$(printf '%s\n' "$status_section" | wc -l | tr -d ' ')" == 51 ]] ||
+  fail "status not capped: $(printf '%s\n' "$status_section" | wc -l)"
+[[ "$(printf '%s\n' "$status_section" | tail -n 1)" == "... 80 more" ]] ||
+  fail "bad status tail: $(printf '%s\n' "$status_section" | tail -n 1)"
+[[ "$(printf '%s\n' "$unstaged_section" | wc -l | tr -d ' ')" == 52 ]] ||
+  fail "stat not capped: $(printf '%s\n' "$unstaged_section" | wc -l)"
+[[ "$(printf '%s\n' "$unstaged_section" | sed -n 51p)" == "... 10 more" ]] ||
+  fail "bad stat marker: $(printf '%s\n' "$unstaged_section" | sed -n 51p)"
+[[ "$(printf '%s\n' "$unstaged_section" | tail -n 1)" == *"60 files changed"* ]] ||
+  fail "stat summary dropped: $(printf '%s\n' "$unstaged_section" | tail -n 1)"
+end
+
+begin context_stat_at_limit_is_not_capped
+make_repo "$test_root/context-edge"
+cd "$test_root/context-edge"
+for number in $(seq 1 50); do printf 'one\n' >"file-$number.txt"; done
+git add . && git commit -q -m "add files"
+for number in $(seq 1 50); do printf 'two\n' >>"file-$number.txt"; done
+run context
+assert_code 0
+assert_out_lacks "more"
+unstaged_section=${out#*== unstaged$'\n'}
+unstaged_section=${unstaged_section%%$'\n'== staged*}
+[[ "$(printf '%s\n' "$unstaged_section" | wc -l | tr -d ' ')" == 51 ]] || fail "stat changed at the limit"
 end

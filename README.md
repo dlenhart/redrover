@@ -72,16 +72,16 @@ For development, load it for one session without installing: `claude --plugin-di
   repos, pull requests, tickets, running services.
 - **Status:** says whether a rover has been picked up yet. `save` stamps every new rover
   `in-progress`, since it exists to be resumed; input that sets a status is rejected. `resume`
-  marks a rover `done` once the user confirms continuing from it, and a superseding `create` marks
-  the rover it continues `done`. `redrover.sh set-status <file> <status>` rewrites only
-  the frontmatter `status:` line, through a temp file and `mv`, so a failure never leaves a
-  half-written rover.
+  marks a rover `done` once the user confirms continuing from it, and `save` marks the rover a new
+  one supersedes `done`. Both rewrite only the frontmatter `status:` line, through a temp file and
+  `mv`, so a failure never leaves a half-written rover.
 - **Supersedes:** when a new rover continues an `in-progress` one, `create` adds
-  `supersedes: <timestamp>` to the new rover's frontmatter and then marks the old one `done`.
-  Claude decides from the three newest rovers that `redrover.sh context` lists, without asking.
-  The link lives in the newer rover; the older one only has its status changed. `save` rejects a
-  `supersedes` that names no rover in the project, and `create` reports the link, or a likely
-  duplicate it didn't link.
+  `supersedes: <timestamp>` to the new rover's frontmatter. Claude decides from the three newest
+  rovers that `redrover.sh context` lists, without asking. `save` then marks the old rover `done`
+  in the same call and prints `marked done: <path>`, so the step can't be forgotten. The link
+  lives in the newer rover; the older one only has its status changed. `save` rejects, before
+  writing anything, a `supersedes` that names no rover in the project or one with no status line.
+  `create` reports the link, or a likely duplicate it didn't link.
 - **Plans and size:** `create` keeps the plan the work follows: a plan file's path and next step,
   or the remaining steps verbatim when the plan lives only in the conversation, and exactly where a
   half-done step stopped. Work completed in earlier rovers is summarized in a line or two, so a
@@ -100,7 +100,8 @@ For development, load it for one session without installing: `claude --plugin-di
   of the query anywhere in the title, in any order, ignoring case.
 - **Resume** reports drift since the rover (new commits, a branch change, rewritten history,
   uncommitted changes, a newer rover that supersedes it), summarizes it, and asks before
-  continuing.
+  continuing. One call, `redrover.sh load [query]`, finds the rover and prints its path, its drift
+  and then the rover itself; when several match it prints their rows and exits 3.
 - **Fixed records:** the plugin never edits a rover's body or its stamped fields, and only `prune`
   deletes a rover. Status is the only thing that changes after a save, and only through
   `set-status`.
@@ -122,7 +123,9 @@ For development, load it for one session without installing: `claude --plugin-di
   and nothing else. In manual mode, `create`'s save step can still prompt, depending on what the
   rover contains; choose "don't ask again" for `redrover.sh save` or use auto mode to skip it.
   `create` gets git status, diff stats and recent commits from `redrover.sh context`, along with
-  the newest rovers, rather than running git itself. Claude Code expands `${CLAUDE_PLUGIN_ROOT}`
+  the newest rovers, rather than running git itself. Status and each diff stat are capped at 50
+  lines plus a `... N more` line (a stat keeps its files-changed summary), so a repo with hundreds
+  of changed files doesn't flood the context. Claude Code expands `${CLAUDE_PLUGIN_ROOT}`
   in that frontmatter, so the rule follows the plugin wherever it's installed. A command that wraps
   the script in shell variables, pipes, `;` or `&&` falls outside the rule and prompts, so each
   skill tells Claude to run every command on its own, exactly as written.
