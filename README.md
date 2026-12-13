@@ -76,7 +76,8 @@ For development, load it for one session without installing: `claude --plugin-di
 - **Listing:** `list` shows the newest `DEFAULT_ROVERS_PER_PROJECT` rovers (default 10), `done`
   ones included so they can be resumed again. There is no status filter. `find`, and so `resume`
   and `prune`, still search every rover, so an older one can be reached by timestamp or title.
-  It ends by pointing to `/redrover:resume` to load a rover and `/redrover:prune` to remove one.
+  It ends by pointing to `/redrover:resume` to load a rover and `/redrover:prune` to remove one,
+  and adds no commentary.
 - **Pruning:** `prune` asks whether to remove all rovers or which ones, then asks "Are you sure you
   want to remove …?" and deletes only after a yes. `redrover.sh delete <file>...` checks every
   path is a rover in this project's folder before removing any; `redrover.sh delete --all`

@@ -30,3 +30,5 @@ If there are rovers, end with:
 
 Load one with `/redrover:resume <timestamp>` or `/redrover:resume <word from the title>`, or
 remove one with `/redrover:prune <timestamp>`.
+
+Add nothing else: no commentary or suggestions.
